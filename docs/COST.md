@@ -49,7 +49,7 @@ Memory caps per service, MiB (`docker compose config`, every production profile 
 
 | Service | offseason, 4 GB (vc2-2c-4gb) | offseason-2gb, 2 GB | festival, 8 GB (vc2-4c-8gb) | Measured locally 12-23 (peak) |
 |---|---|---|---|---|
-| TimescaleDB | 1024 (shared_buffers 256 MB, work_mem 4 MB, 40 conn.) | 512 (128 MB, 2 MB, 40) | 2048 (512 MB, 16 MB, 25) | 94-97 under a 320 cap |
+| TimescaleDB | 1024 (shared_buffers 256 MB, work_mem 4 MB, 40 conn.) | 512 (128 MB, 2 MB, 40) | 2048 (512 MB, 16 MB, 40) | 94-97 under a 320 cap |
 | Sonoran web (1 worker) | 384 | 192 | 768 | 109 |
 | Sonoran ingest | 256 | 160 | 512 | 80 |
 | Sonoran jobs | 512 | 400 | 768 | 376 (96 steady) |
