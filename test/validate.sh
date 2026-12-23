@@ -35,7 +35,7 @@ alive() { [ "$(docker inspect -f '{{.State.Running}}' "$NAME-mosq" 2>/dev/null)"
 run() { waitload; docker run --rm --name "$NAME-$1" --network none "${@:2}"; }
 
 echo "== static"
-if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose} \
+if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose,migrate} \
      "$HERE"/bootstrap/*.sh "$HERE"/test/*.sh "$HERE"/lib/common.sh; then ok "shellcheck (all shell scripts)"; else bad "shellcheck"; fi
 python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" && ok "python compiles" || bad "python compile"
 python3 "$HERE/test/sizes.py" keys "$HERE/config/size" && ok "size profiles: same keys in every size, sizing keys only" || bad "size profile keys"
@@ -57,6 +57,18 @@ for f, size in (("cloud-init/user-data.offseason.yaml", "offseason"), ("cloud-in
     assert [w["content"] for w in docs[f]["write_files"] if w["path"] == "/etc/efmesh/size"] == [f"EFMESH_SIZE={size}\n"], f
 assert [w["content"] for w in fest["write_files"] if w["path"] == "/etc/efmesh/size"] == ["EFMESH_SIZE=festival\n"]
 PY
+# efmesh-migrate: a dry run (the default) of every phase must not call ssh at all (a fake ssh records calls).
+mkdir -p "$SCRATCH/fakebin"; printf '#!/bin/sh\necho "$*" >> "%s/ssh-calls"\n' "$SCRATCH" > "$SCRATCH/fakebin/ssh"
+chmod +x "$SCRATCH/fakebin/ssh"
+mig() { PATH="$SCRATCH/fakebin:$PATH" "$HERE/sbin/efmesh-migrate" "$@"; }
+dry=0
+for ph in plan prepare stop-old start-new retire; do
+  mig --old efops@192.0.2.1 --new efops@192.0.2.2 --size offseason "$ph" -- --no-dns >/dev/null 2>&1 || dry=1
+done
+{ [ "$dry" = 0 ] && [ ! -e "$SCRATCH/ssh-calls" ]; } && ok "efmesh-migrate: every phase dry-runs by default, no ssh call" || bad "efmesh-migrate dry run"
+{ ! mig --size huge plan >/dev/null 2>&1 && ! mig --size offseason prepare >/dev/null 2>&1 \
+  && ! mig --old a --new a --size festival retire >/dev/null 2>&1; } \
+  && ok "efmesh-migrate refuses an unknown size, missing --old/--new, old = new" || bad "efmesh-migrate argument checks"
 if grep -rniI --exclude-dir=.git 'private[ _-]key' "$HERE" | grep -v 'test/validate.sh'; then
   bad "forbidden phrase found (use 'secret' or 'credential')"
 else ok "no forbidden phrase"; fi
@@ -121,6 +133,37 @@ run guard -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
   out=$(/k/sbin/efmesh-wipe --if-due 2>&1 || true)
   grep -q "run as root" <<<"$out" || grep -q "not due until 2027-07-28" <<<"$out" || { echo "wipe: $out"; exit 1; }
   echo guard-ok' | tail -n 1 | grep -q guard-ok && ok "guard: refuses no date, bad date, past wipe date, 0644 secret, example camp, WIPED, HMAC file, no/unknown size, festival size on 4 GB, size key in stack.env; wipe due = last day 24:00 UTC + 30 d" || bad "guard/wipe logic"
+
+echo "== efmesh-backup --restore (box move): allowlist only, size rewritten (throwaway Ubuntu container)"
+run restore -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
+  set -e
+  export EFMESH_LIB=/k/lib EFMESH_SIZE_DIR=/k/config/size EFMESH_RESTORE_SKIP_SYSTEMD=1 EFMESH_MARKERS=/tmp/markers
+  r="/k/sbin/efmesh-backup --restore"
+  mkdir -p /src/etc/efmesh/stages /src/etc/efmesh/secrets/broker /src/etc/efmesh/secrets/secrets /src/var/lib/efmesh
+  printf "FESTIVAL_END=2027-06-27\n" > /src/etc/efmesh/festival.env
+  printf "CAMP_SNI=camp-mqtt.efmesh.com\nEFMESH_SIZE=offseason\nTSDB_MEM=3g\n" > /src/etc/efmesh/stack.env
+  echo "{}" > /src/etc/efmesh/stages/stages.geojson
+  echo "ops@example.org" > /src/etc/efmesh/acme.email
+  printf "user camp-a\n" > /src/etc/efmesh/secrets/broker/acl
+  printf "camp-a:h\ncamp-b:h\n" > /src/etc/efmesh/secrets/broker/passwd-camp
+  echo x > /src/etc/efmesh/secrets/secrets/efgw.pw; echo x > /src/var/lib/efmesh/efmesh.db
+  ln -s /etc/shadow /src/etc/efmesh/stages/link.geojson
+  good="etc/efmesh/festival.env etc/efmesh/stack.env etc/efmesh/acme.email etc/efmesh/secrets/broker/acl etc/efmesh/secrets/broker/passwd-camp"
+  mkdir -p /etc/efmesh
+  ! tar -C /src -czf - $good etc/efmesh/secrets/secrets/efgw.pw | $r festival 2>/dev/null || { echo "restored a non-backup path"; exit 1; }
+  ! tar -C /src -czf - $good var/lib/efmesh/efmesh.db | $r festival 2>/dev/null || { echo "restored a database"; exit 1; }
+  ! tar -C /src -czf - $good etc/efmesh/stages | $r festival 2>/dev/null || { echo "restored a symlink"; exit 1; }
+  ! tar -C /src -czf - $good | $r huge 2>/dev/null || { echo "accepted an unknown size"; exit 1; }
+  [ ! -e /etc/efmesh/festival.env ] || { echo "a refused restore wrote files"; exit 1; }
+  rm /src/etc/efmesh/stages/link.geojson
+  tar -C /src -czf - $good etc/efmesh/stages | $r festival 2>/dev/null
+  grep -qx "EFMESH_SIZE=festival" /etc/efmesh/stack.env || { echo "size not rewritten"; exit 1; }
+  ! grep -q "^TSDB_MEM=" /etc/efmesh/stack.env || { echo "size key left in stack.env"; exit 1; }
+  [ -s /etc/efmesh/stages/stages.geojson ] && [ "$(cat /tmp/markers/camp-count)" = 2 ] || { echo "stages or camp count"; exit 1; }
+  [ ! -e /etc/efmesh/secrets/secrets/efgw.pw ] || exit 1
+  echo restore-ok' 2>&1 | tail -n 1 | grep -q restore-ok \
+  && ok "restore refuses a non-backup path, a database, a symlink, an unknown size (writing nothing); sets EFMESH_SIZE, drops size keys, records camp count" \
+  || bad "efmesh-backup --restore"
 
 echo "== efmesh-logins: hashes and camp ACL accepted by a real mosquitto 2, reload by SIGHUP"
 mkdir -p "$SCRATCH/etc/secrets/broker" "$SCRATCH/etc/secrets/secrets" "$SCRATCH/state" "$SCRATCH/cards"

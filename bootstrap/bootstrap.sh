@@ -75,7 +75,7 @@ systemctl enable nftables.service >/dev/null
 say "scripts and units"
 install -D -m 0644 "$HERE/lib/common.sh" /usr/local/lib/efmesh/common.sh
 for f in "$HERE"/sbin/efmesh-*; do
-  case "${f##*/}" in efmesh-bot-pause) continue ;; esac   # bot host only
+  case "${f##*/}" in efmesh-bot-pause|efmesh-migrate) continue ;; esac   # bot host / operator machine only
   install -m 0755 "$f" "/usr/local/sbin/${f##*/}"
 done
 for u in "$HERE"/systemd/vps/*.service "$HERE"/systemd/vps/*.timer; do

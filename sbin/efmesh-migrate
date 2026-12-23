@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# Move EF Mesh to a new box of another size (off-season 4 GB <-> festival 8 GB). Runs on the OPERATOR
+# MACHINE and drives both boxes over SSH (efops + sudo). DRY RUN BY DEFAULT: it prints every command and
+# runs nothing; add --execute to run a phase. It never calls a cloud or DNS API: moving the Reserved IP,
+# DNS changes and destroying the old instance are human steps it prints (docs/RUNBOOK.md 13).
+#
+# Why a new box: Vultr can upgrade a plan in place but never downgrade it, so both directions use the
+# same path: build a new box from the size's cloud-init file, move the config, move the Reserved IPv4,
+# then wipe and delete the old box. Node data is NOT moved (backups never hold it, by policy): the new
+# box starts empty. Retention is 30 days (ingest) and 1 day (Sonoran), and off-season traffic is a few
+# test nodes, so there is little to lose; the old box's data is wiped before it is destroyed.
+#
+#   efmesh-migrate --old SSH --new SSH --size SIZE [--age-identity FILE] [--execute] PHASE [-- SMOKE ARGS]
+#
+#   SSH      ssh destination of a box, e.g. efops@203.0.113.7 or an ssh_config alias. Use the boxes'
+#            own addresses, not mqtt.efmesh.com (that name moves during the cutover).
+#   SIZE     the NEW box's size: offseason | offseason-2gb | festival (its cloud-init file wrote
+#            /etc/efmesh/size; this must match).
+#   PHASE    plan       print the whole procedure (default)
+#            prepare    new box: check it is fresh, carry efgw / bot / tunnel / alert credentials over
+#                       an SSH pipe, bootstrap, restore the old box's config backup, re-harden
+#                       (needs --age-identity: the backup identity, e.g. <(op read 'op://EF Mesh/...'))
+#            stop-old   old box: stop and disable the stack (start of the outage)
+#            start-new  new box: issue the certificate, start the stack, run the smoke test
+#            retire     old box: emergency wipe (data volumes gone, WIPED) before the human destroys it
+#   SMOKE ARGS  passed to test/smoke.sh run from this machine in start-new (e.g. --efgw-pw-file ...).
+#
+# Credentials never pass through argv, a log or this machine's disk: they go `ssh old sudo cat F |
+# ssh new sudo tee F`, and only their sha256 is compared. The config backup is decrypted here with age
+# and streamed straight into `efmesh-backup --restore` on the new box.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SIZES="offseason offseason-2gb festival"
+OLD='' NEW='' SIZE='' IDENTITY='' EXECUTE=0 PHASE=plan
+SMOKE=()
+SECRETS=/etc/efmesh/secrets/secrets
+# Carried old -> new, written BEFORE bootstrap so efmesh-stack's init.py keeps them (it only creates a
+# login file that is missing): efgw = the public gateway login baked into firmware, setup page and QR
+# card (a new one would cut off every gateway); status.token = the bot host's token; the tunnel token and
+# the optional alert URL. Every other credential is new on the new box (fresh database, fresh logins).
+CARRY="efgw.pw status.token cloudflared.token kuma_push_url"
+CONFIRM='WIPE EF MESH DATA'
+
+usage() { sed -n '2,30p' "$0"; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --old) OLD=$2; shift ;;
+    --new) NEW=$2; shift ;;
+    --size) SIZE=$2; shift ;;
+    --age-identity) IDENTITY=$2; shift ;;
+    --execute) EXECUTE=1 ;;
+    plan|prepare|stop-old|start-new|retire) PHASE=$1 ;;
+    --) shift; SMOKE=("$@"); break ;;
+    -h|--help) usage ;;
+    *) echo "unknown argument: $1" >&2; usage ;;
+  esac
+  shift
+done
+case " $SIZES " in *" $SIZE "*) [ -n "$SIZE" ] ;; *) false ;; esac || { echo "--size: one of $SIZES" >&2; exit 2; }
+if [ "$PHASE" != plan ]; then
+  [ -n "$OLD" ] && [ -n "$NEW" ] || { echo "--old and --new are required" >&2; exit 2; }
+  [ "$OLD" != "$NEW" ] || { echo "--old and --new are the same box" >&2; exit 2; }
+fi
+OLD=${OLD:-OLD} NEW=${NEW:-NEW}
+
+say()  { printf '\n== %s\n' "$*"; }
+note() { printf '   %s\n' "$*"; }
+human() { printf '\n   HUMAN STEP: %s\n' "$*"; }
+die()  { printf 'efmesh-migrate: %s\n' "$*" >&2; exit 1; }
+# on BOX 'command': the command runs remotely under bash -c, as efops (add sudo inside).
+on() {
+  local box=$1; shift
+  if [ "$EXECUTE" = 1 ]; then ssh -o BatchMode=yes "$box" "$@"; else printf '   [dry-run] ssh %s "%s"\n' "$box" "$*"; fi
+}
+# Read-only query whose output we need (also skipped in a dry run, which then shows a placeholder).
+ask() {
+  local box=$1; shift
+  if [ "$EXECUTE" = 1 ]; then ssh -o BatchMode=yes "$box" "$@"; else printf '   [dry-run] ssh %s "%s"\n' "$box" "$*" >&2; echo "<$box>"; fi
+}
+
+phase_plan() {
+  local ud=user-data.$SIZE.yaml
+  [ "$SIZE" = festival ] && ud=user-data.yaml
+  cat <<EOF
+EF Mesh box move to size '$SIZE' (docs/RUNBOOK.md 13). Order, and why it keeps MQTT TLS valid:
+
+ 0. HUMAN: create the new box from cloud-init/$ud
+    (same Firewall Group, IPv6 on, backups off, NO Reserved IP yet), then RUNBOOK 1 step 2 (git bundles
+    of the SAME commits as the old box). Do not run bootstrap: 'prepare' does, after the credentials.
+ 1. efmesh-migrate ... prepare --execute    old box still serving. New box gets the config and the
+    credentials that must not change, and is bootstrapped. It cannot start: no certificate yet.
+ 2. efmesh-migrate ... stop-old --execute   outage starts. The old box stops serving; its certificate
+    stays valid, so a rollback (step 4b) needs no new one.
+ 3. HUMAN: Vultr console: detach the Reserved IPv4 from the old instance, attach it to the new one.
+    On the new box, check 'ip -4 addr' shows it; if not, add it as Vultr's reserved-IP docs say
+    (netplan; not verified here). Change the AAAA records of mqtt and camp-mqtt to the new box's IPv6
+    (or delete them during the move). The A records name the Reserved IP and do not change.
+ 4. efmesh-migrate ... start-new --execute  certbot gets a NEW certificate on the new box (HTTP-01 on :80
+    through the moved IP; efmesh-cert refuses while A or AAAA still name another box). Only then
+    does the stack start (efmesh-guard refuses without it), so no gateway ever sees a self-signed or
+    mismatched certificate: during the outage they see a refused connection and retry.
+    4b. Rollback if it fails: move the IP and AAAA back, then on the old box
+        'sudo systemctl enable --now efmesh-stack' (its certificate is still valid).
+ 5. efmesh-migrate ... retire --execute     only after start-new passed: emergency wipe on the old box.
+ 6. HUMAN: destroy the old instance in the console. No snapshot. Remove its host key from known_hosts.
+    Certbot renews on the new box from now on (certbot.timer, enabled by cloud-init).
+
+Let's Encrypt allows 5 duplicate certificates for the same names per week: keep moves under that.
+EOF
+}
+
+check_new_fresh() {
+  say "check the new box is fresh and the right size"
+  local got
+  on "$NEW" 'test -e /etc/efmesh/CLOUD-INIT-DONE' || die "new box: cloud-init not finished"
+  got=$(ask "$NEW" "sed -n 's/^EFMESH_SIZE=//p' /etc/efmesh/size")
+  [ "$EXECUTE" = 0 ] || [ "$got" = "$SIZE" ] || die "new box was built as size '$got', not '$SIZE' (wrong cloud-init file)"
+  on "$NEW" '! systemctl is-active --quiet efmesh-stack.service' || die "new box: the stack is running"
+  on "$NEW" 'sudo test ! -e /etc/efmesh/secrets/sonoran.env' \
+    || die "new box was already bootstrapped: its efgw login is a new one. Rebuild it, then run prepare before bootstrap"
+  for r in deploy stack broker ingest; do
+    local a b
+    a=$(ask "$OLD" "git -C /opt/efmesh/$r rev-parse HEAD")
+    b=$(ask "$NEW" "git -C /opt/efmesh/$r rev-parse HEAD")
+    if [ "$EXECUTE" = 1 ] && [ "$a" != "$b" ]; then
+      note "warning: efmesh-$r differs (old $a, new $b). The restored ACL is the old box's; ship the same commits unless the change is intended."
+    fi
+  done
+}
+
+carry_secrets() {
+  say "carry credentials old -> new over SSH (values never printed or stored here)"
+  on "$NEW" "sudo install -d -m 0700 -o root -g root /etc/efmesh/secrets $SECRETS"
+  for f in $CARRY; do
+    if [ "$EXECUTE" = 1 ]; then
+      ssh -o BatchMode=yes "$OLD" "sudo test -s $SECRETS/$f" || { note "skip $f (not on the old box)"; continue; }
+      ssh -o BatchMode=yes "$OLD" "sudo cat $SECRETS/$f" \
+        | ssh -o BatchMode=yes "$NEW" "sudo sh -c 'umask 077; cat > $SECRETS/$f.part && mv $SECRETS/$f.part $SECRETS/$f'"
+      a=$(ssh -o BatchMode=yes "$OLD" "sudo sha256sum $SECRETS/$f" | cut -d' ' -f1)
+      b=$(ssh -o BatchMode=yes "$NEW" "sudo sha256sum $SECRETS/$f" | cut -d' ' -f1)
+      [ -n "$a" ] && [ "$a" = "$b" ] || die "$f did not arrive intact"
+      note "ok $f (sha256 matches)"
+    else
+      printf '   [dry-run] ssh %s "sudo cat %s" | ssh %s "sudo sh -c '\''umask 077; cat > %s'\''"   (+ sha256 compare)\n' \
+        "$OLD" "$SECRETS/$f" "$NEW" "$SECRETS/$f"
+    fi
+  done
+}
+
+restore_config() {
+  say "config backup: fresh archive on the old box, decrypted here, restored on the new box"
+  on "$OLD" 'sudo efmesh-backup'
+  local latest
+  latest=$(ask "$OLD" 'sudo efmesh-backup --print-latest')
+  if [ "$EXECUTE" = 1 ]; then
+    [ -n "$latest" ] || die "old box: no backup archive"
+    ssh -o BatchMode=yes "$OLD" "sudo cat '$latest'" | age -d -i "$IDENTITY" \
+      | ssh -o BatchMode=yes "$NEW" "sudo efmesh-backup --restore $SIZE"
+  else
+    printf '   [dry-run] ssh %s "sudo cat %s" | age -d -i %s | ssh %s "sudo efmesh-backup --restore %s"\n' \
+      "$OLD" "$latest" "${IDENTITY:-IDENTITY}" "$NEW" "$SIZE"
+  fi
+}
+
+phase_prepare() {
+  if [ "$EXECUTE" = 1 ]; then
+    [ -n "$IDENTITY" ] && [ -r "$IDENTITY" ] || die "--age-identity FILE is required (the backup identity)"
+    command -v age >/dev/null || die "age is not installed on this machine"
+  fi
+  check_new_fresh
+  carry_secrets
+  say "bootstrap the new box (init.py keeps the carried logins; nothing starts)"
+  on "$NEW" 'sudo /opt/efmesh/deploy/bootstrap/bootstrap.sh'
+  restore_config
+  say "re-harden modes, then ask the guard (expected: only 'no ACME certificate' until start-new)"
+  on "$NEW" 'sudo efmesh-secrets-init'
+  on "$NEW" 'sudo efmesh-guard' || note "guard refused (see above): fine if the only reason is the missing ACME certificate"
+  human "next: '$0 --old $OLD --new $NEW --size $SIZE stop-old --execute', then move the IP and AAAA (plan step 3)"
+}
+
+phase_stop_old() {
+  say "stop the old box's stack (outage starts; its certificate stays valid for a rollback)"
+  on "$OLD" 'sudo systemctl disable --now efmesh-stack.service'
+  human "Vultr console: move the Reserved IPv4 to the new instance; set the AAAA records of mqtt and camp-mqtt to the new box's IPv6 (or delete them); wait one TTL. Then start-new."
+}
+
+phase_start_new() {
+  say "new box: certificate first, then the stack"
+  on "$NEW" 'sudo efmesh-cert issue'
+  on "$NEW" 'sudo systemctl enable --now efmesh-stack.service'
+  on "$NEW" 'sudo efmesh-compose ps'
+  say "smoke test (test/smoke.sh): on the new box, then from here"
+  on "$NEW" 'sudo efmesh-cert check && sudo /opt/efmesh/deploy/test/smoke.sh --on-host'
+  if [ "${#SMOKE[@]}" -gt 0 ]; then
+    if [ "$EXECUTE" = 1 ]; then "$HERE/test/smoke.sh" "${SMOKE[@]}"; else printf '   [dry-run] %s\n' "$HERE/test/smoke.sh ${SMOKE[*]}"; fi
+  else
+    note "also run test/smoke.sh from this machine (RUNBOOK 2), or pass its arguments after --"
+  fi
+  human "if anything failed: rollback (plan step 4b). If all passed: retire."
+}
+
+phase_retire() {
+  say "old box: emergency wipe (stops the stack, removes every data volume, verifies, writes WIPED)"
+  on "$OLD" "sudo efmesh-wipe --now --confirm '$CONFIRM'"
+  on "$OLD" 'sudo test -e /var/lib/efmesh/state/WIPED' || die "old box: no WIPED marker; do not destroy it before the wipe is verified"
+  human "Vultr console: destroy the old instance (no snapshot). Remove its host key from known_hosts. Note the move in the project log."
+}
+
+[ "$EXECUTE" = 1 ] || [ "$PHASE" = plan ] || echo "DRY RUN (nothing runs; add --execute): phase $PHASE, $OLD -> $NEW, size $SIZE"
+"phase_${PHASE//-/_}"
