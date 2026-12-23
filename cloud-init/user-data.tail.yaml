@@ -1,0 +1,19 @@
+runcmd:
+  # Some images (Vultr's Ubuntu included) ship ufw enabled with only 22 open; our nftables tables
+  # replace it, and two firewalls fighting over 8883/8884 is how outages happen.
+  - [sh, -c, "ufw --force disable >/dev/null 2>&1; apt-get purge -y ufw >/dev/null 2>&1 || true"]
+  - [sh, -c, "sysctl --system >/dev/null"]
+  - [systemctl, restart, systemd-journald]
+  # Base firewall: load ONLY our table now (Docker is already running; a full nftables restart would
+  # flush its rules). Enabled so the next boot loads /etc/nftables.conf before Docker starts.
+  - [sh, -c, "nft -c -f /etc/nftables.d/00-efmesh-base.nft && nft -f /etc/nftables.d/00-efmesh-base.nft"]
+  - [systemctl, enable, nftables.service]
+  - [sh, -c, "sshd -t && systemctl restart ssh.service"]
+  - [systemctl, restart, docker.service]
+  - [systemctl, enable, --now, unattended-upgrades.service]
+  - [systemctl, enable, --now, certbot.timer]
+  - [install, -d, -m, "0755", /etc/efmesh, /opt/efmesh, /var/lib/efmesh, /var/lib/efmesh/state]
+  - [install, -d, -m, "0750", -g, adm, /var/log/efmesh]
+  - [sh, -c, "date -u +%FT%TZ > /etc/efmesh/CLOUD-INIT-DONE"]
+
+final_message: "EF Mesh base layer ready after $UPTIME s. Next: RUNBOOK 'Deploy' step 3 (bootstrap.sh)."

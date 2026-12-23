@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Ban and unban sources at the broker firewall (table inet efmesh, vendor/nftables-efmesh.nft).
+#   efmesh-ban list                          bans on 8883 (ban4/ban6) and 8884 (camp_ban4/camp_ban6)
+#   efmesh-ban add <ip> [24h] [--camp]       ban (default 24h; --camp = the 8884 sets). IPv6 bans the /64.
+#   efmesh-ban del <ip> [--camp]             unban
+#   efmesh-ban flush [--camp]                unban everyone on that port
+#   efmesh-ban trust <ip>                    never limit (ops address); runtime only: persist in the file
+#   efmesh-ban counters                      drop counters per limit
+# Runtime changes are lost when the ruleset reloads. 443 has no ban sets by design (shared NATs).
+# A banned CAMP is better handled by revoking its login: efmesh-logins camp-revoke <name>.
+set -euo pipefail
+T=(inet efmesh)
+camp=
+args=()
+for a in "$@"; do [ "$a" = --camp ] && camp=camp_ || args+=("$a"); done
+set -- "${args[@]}"
+
+norm() { # prints "4 <addr>" or "6 <the /64 base>", or fails
+  python3 -c 'import ipaddress,sys
+a=ipaddress.ip_address(sys.argv[1])
+if a.version==4: print(4,a)
+else: print(6,ipaddress.ip_network(f"{a}/64",strict=False).network_address)' "$1" 2>/dev/null \
+  || { echo "not an IP address: $1" >&2; exit 2; }
+}
+dur() { [[ "$1" =~ ^[0-9]+[smhd]$ ]] || { echo "duration like 30m, 24h, 7d" >&2; exit 2; }; echo "$1"; }
+
+case "${1:-}" in
+  list)
+    for s in ban4 ban6 camp_ban4 camp_ban6; do echo "== $s"; nft list set "${T[@]}" "$s" | sed -n '/elements/,/}/p'; done ;;
+  add)
+    [ -n "${2:-}" ] || exit 2
+    read -r v a < <(norm "$2"); t=$(dur "${3:-24h}")
+    nft add element "${T[@]}" "${camp}ban$v" "{ $a timeout $t }"
+    echo "banned $a on ${camp:+camp }port for $t" ;;
+  del)
+    [ -n "${2:-}" ] || exit 2
+    read -r v a < <(norm "$2")
+    nft delete element "${T[@]}" "${camp}ban$v" "{ $a }"
+    echo "unbanned $a" ;;
+  flush)
+    nft flush set "${T[@]}" "${camp}ban4"; nft flush set "${T[@]}" "${camp}ban6"; echo "flushed ${camp}ban4/6" ;;
+  trust)
+    [ -n "${2:-}" ] || exit 2
+    read -r v a < <(norm "$2")
+    nft add element "${T[@]}" "trusted$v" "{ $a }"; echo "trusted $a (runtime only)" ;;
+  counters)
+    nft list counters table "${T[@]}" ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac

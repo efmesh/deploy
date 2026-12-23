@@ -1,0 +1,14 @@
+# /etc/logrotate.d/efmesh: file logs written by EF Mesh scripts (alerts, backup, wipe).
+# Container logs are capped by Docker (host/docker/daemon.json); everything else goes to journald.
+/var/log/efmesh/*.log {
+	daily
+	rotate 14
+	maxsize 20M
+	missingok
+	notifempty
+	compress
+	delaycompress
+	copytruncate
+	create 0640 root adm
+	su root adm
+}

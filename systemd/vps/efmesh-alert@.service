@@ -1,0 +1,6 @@
+[Unit]
+Description=EF Mesh alert for failed unit %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/efmesh-alert %i

@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""efmesh-logins: broker logins for the EF Mesh VPS (mosquitto, efmesh-broker config).
+
+    efmesh-logins camp-add NAME --gateway '!a1b2c3d4' [--gateway ...] [--card-file PATH]
+    efmesh-logins camp-rotate NAME [--card-file PATH]    new password (node changed hands, card lost)
+    efmesh-logins camp-revoke NAME           remove the login and its ACL block
+    efmesh-logins camp-list                  camp names and gateway ids (never passwords or hashes)
+    efmesh-logins rotate-public              new password for the PUBLIC efgw login (see RUNBOOK)
+    efmesh-logins show-public                print the public efgw password to the terminal
+
+Passwords never appear in argv, environment, logs or stdout. They are made here (secrets module),
+hashed here in mosquitto's own PBKDF2-SHA512 format ($7$), and shown once on the controlling
+terminal (/dev/tty) as a card. Without a terminal, --card-file writes the card to a new 0600 file
+(print it, then `shred -u` it). The broker reloads password and ACL files on SIGHUP, so nothing
+restarts and no gateway is dropped.
+
+Files (docs/SECRETS.md): /etc/efmesh/secrets/broker/{passwd,passwd-camp,acl} (the broker's config
+directory, mounted whole so a SIGHUP sees replaced files) and /etc/efmesh/secrets/secrets/efgw.pw.
+The base logins (efgw, ingest, sonoran) come from efmesh-stack's init.py via efmesh-secrets-init.
+Camp passwords are never stored in plain text anywhere; only their hashes in passwd-camp.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ETC = Path(os.environ.get("EFMESH_ETC", "/etc/efmesh"))
+SECRETS = ETC / "secrets"
+# /etc/efmesh/secrets is the stack's .run/ (efmesh-stack scripts/init.py layout).
+PASSWD = SECRETS / "broker" / "passwd"
+PASSWD_CAMP = SECRETS / "broker" / "passwd-camp"
+ACL = SECRETS / "broker" / "acl"
+EFGW_PW = SECRETS / "secrets" / "efgw.pw"
+PROJECT = os.environ.get("EFMESH_PROJECT", "efmesh")
+BROKER_SERVICE = os.environ.get("EFMESH_BROKER_SERVICE", "broker")
+BROKER_UID = int(os.environ.get("EFMESH_BROKER_UID", "1883"))
+HOST = os.environ.get("EFMESH_MQTT_HOST", "mqtt.efmesh.com")
+CAMP_SNI_HOST = os.environ.get("EFMESH_CAMP_SNI_HOST", "camp-mqtt.efmesh.com")
+
+CHANNELS = ("MediumFast", "forest-chat", "Weather")
+# Easy to read aloud and type on a phone: no 0/o/1/l/i.
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+PBKDF2_ITERATIONS = 10000  # mosquitto reads the count from each line; 10k keeps reconnect storms cheap
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,22}$")
+GW_RE = re.compile(r"^![0-9a-f]{8}$")
+
+
+# ---------------------------------------------------------------------------------------------
+def new_password(groups: int = 5, size: int = 4) -> str:
+    """~5*4 chars from a 31-symbol alphabet = ~99 bits."""
+    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(size)) for _ in range(groups))
+
+
+def mosquitto_hash(password: str, iterations: int = PBKDF2_ITERATIONS) -> str:
+    """mosquitto 2.x password-file hash: $7$<iterations>$<b64 salt>$<b64 PBKDF2-SHA512>."""
+    salt = secrets.token_bytes(12)
+    dk = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, iterations, dklen=64)
+    return f"$7${iterations}${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
+
+
+def atomic_write(path: Path, text: str, mode: int = 0o600, uid: int | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        if uid is not None and os.geteuid() == 0:
+            os.chown(tmp, uid, uid)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def read_lines(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def set_user(path: Path, user: str, password: str) -> None:
+    lines = [l for l in read_lines(path) if l.split(":", 1)[0] != user]
+    lines.append(f"{user}:{mosquitto_hash(password)}")
+    atomic_write(path, "\n".join(lines) + "\n", 0o600, BROKER_UID)
+
+
+def drop_user(path: Path, user: str) -> bool:
+    lines = read_lines(path)
+    kept = [l for l in lines if l.split(":", 1)[0] != user]
+    if len(kept) != len(lines):
+        atomic_write(path, "\n".join(kept) + ("\n" if kept else ""), 0o600, BROKER_UID)
+        return True
+    return False
+
+
+def users(path: Path) -> set[str]:
+    return {l.split(":", 1)[0] for l in read_lines(path) if ":" in l}
+
+
+# ACL: one marked block per camp, so add/revoke never touches anything else.
+def acl_block(user: str, gateways: list[str]) -> str:
+    rows = [f"# BEGIN {user}", f"user {user}"]
+    rows += [f"topic write msh/EFT/2/e/{ch}/{gw}" for gw in gateways for ch in CHANNELS]
+    rows.append(f"# END {user}")
+    return "\n".join(rows)
+
+
+def acl_remove(text: str, user: str) -> tuple[str, bool]:
+    pat = re.compile(rf"\n?# BEGIN {re.escape(user)}\n.*?# END {re.escape(user)}\n?", re.S)
+    new, n = pat.subn("\n", text)
+    return new, n > 0
+
+
+def acl_camps(text: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for m in re.finditer(r"# BEGIN (camp-[a-z0-9-]+)\n(.*?)# END \1", text, re.S):
+        out[m.group(1)] = sorted(set(re.findall(r"topic write msh/EFT/2/e/[^/]+/(![0-9a-f]{8})", m.group(2))))
+    return out
+
+
+
+
+def record_camp_count() -> None:
+    """efmesh-guard compares this with passwd-camp, to catch a file overwritten by a re-run generator."""
+    marker = Path(os.environ.get("EFMESH_MARKERS", "/var/lib/efmesh/state")) / "camp-count"
+    n = sum(1 for u in users(PASSWD_CAMP) if u.startswith("camp-"))
+    try:
+        atomic_write(marker, f"{n}\n", 0o644, None)
+    except OSError as e:
+        print(f"note: could not record camp count ({e})", file=sys.stderr)
+
+
+def reload_broker() -> None:
+    """SIGHUP the broker container: mosquitto re-reads password and ACL files."""
+    q = subprocess.run(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                        "--filter", f"label=com.docker.compose.service={BROKER_SERVICE}"],
+                       capture_output=True, text=True)
+    ids = q.stdout.split()
+    if q.returncode != 0 or not ids:
+        print("note: broker container not running; the change applies when it starts", file=sys.stderr)
+        return
+    subprocess.run(["docker", "kill", "--signal", "HUP", *ids], check=True, stdout=subprocess.DEVNULL)
+    print("broker reloaded (SIGHUP)", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------------------------
+def show(text: str, card_file: str | None) -> None:
+    """Show a secret-bearing card on the terminal only, or in a new 0600 file."""
+    if card_file:
+        p = Path(card_file)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        print(f"card written to {p} (0600). Print it, then: shred -u {p}", file=sys.stderr)
+        return
+    try:
+        with open("/dev/tty", "w") as tty:
+            tty.write(text)
+            tty.write("\n(Shown once. Not logged. Copy it onto the camp's card now.)\n")
+    except OSError:
+        sys.exit("no terminal: re-run with --card-file /root/cards/<name>.txt (the password was NOT saved; "
+                 "nothing changed)")
+
+
+def camp_card(user: str, gateways: list[str], password: str) -> str:
+    return f"""
+================ EF MESH CAMP GATEWAY CARD ================
+Private to this camp. Don't post or photograph it. Lost or
+node changed hands? Ask for a new one (old one stops working).
+
+Camp login:     {user}
+Gateway node:   {", ".join(gateways)}   (only these nodes may use it)
+
+Meshtastic app > Settings > MQTT on the gateway node:
+  Enabled ........ on
+  Address ........ {HOST}:8884
+                   (if 8884 is blocked there: {CAMP_SNI_HOST}:443)
+  Username ....... {user}
+  Password ....... {password}
+  TLS ............ on
+  Root topic ..... msh/EFT
+  Encryption ..... on      JSON ..... off
+  Map reporting .. off
+Channels: uplink ON for the primary (MediumFast), forest-chat
+and Weather only. Downlink OFF everywhere. Never uplink a squad.
+Use the EF firmware build: it checks the server certificate.
+===========================================================
+"""
+
+
+def require_root() -> None:
+    if os.geteuid() != 0 and not os.environ.get("EFMESH_ETC"):
+        sys.exit("run as root (or set EFMESH_ETC for a test directory)")
+
+
+def check_camp_name(name: str) -> str:
+    name = name.removeprefix("camp-")
+    if not NAME_RE.match(name):
+        sys.exit("camp name: 2-23 chars, lowercase letters, digits, '-'")
+    return f"camp-{name}"
+
+
+# ---------------------------------------------------------------------------------------------
+
+def cmd_camp_add(a) -> None:
+    user = check_camp_name(a.name)
+    gws = sorted({g.lower() for g in a.gateway})
+    bad = [g for g in gws if not GW_RE.match(g)]
+    if bad or not gws:
+        sys.exit(f"--gateway must be a node id like !a1b2c3d4 (bad: {bad or 'none given'})")
+    acl = ACL.read_text() if ACL.exists() else sys.exit("no ACL: run efmesh-secrets-init")
+    if user in users(PASSWD_CAMP) or f"# BEGIN {user}\n" in acl:
+        sys.exit(f"{user} exists: use camp-rotate or camp-revoke")
+    taken = {g: c for c, ids in acl_camps(acl).items() for g in ids}
+    clash = [f"{g} ({taken[g]})" for g in gws if g in taken]
+    if clash:
+        sys.exit(f"gateway id already bound to another camp: {', '.join(clash)}")
+    pw = new_password()
+    card = camp_card(user, gws, pw)
+    if not a.card_file:  # fail before changing anything if the card can't be shown
+        try:
+            open("/dev/tty", "w").close()
+        except OSError:
+            sys.exit("no terminal: re-run with --card-file PATH (nothing changed)")
+    atomic_write(ACL, acl.rstrip("\n") + "\n\n" + acl_block(user, gws) + "\n", 0o600, BROKER_UID)
+    set_user(PASSWD_CAMP, user, pw)
+    record_camp_count()
+    reload_broker()
+    show(card, a.card_file)
+    print(f"added {user} for {', '.join(gws)}", file=sys.stderr)
+
+
+def cmd_camp_rotate(a) -> None:
+    user = check_camp_name(a.name)
+    gws = acl_camps(ACL.read_text()).get(user) if ACL.exists() else None
+    if user not in users(PASSWD_CAMP) or not gws:
+        sys.exit(f"no such camp: {user}")
+    pw = new_password()
+    card = camp_card(user, gws, pw)
+    if not a.card_file:
+        try:
+            open("/dev/tty", "w").close()
+        except OSError:
+            sys.exit("no terminal: re-run with --card-file PATH (nothing changed)")
+    set_user(PASSWD_CAMP, user, pw)
+    reload_broker()
+    show(card, a.card_file)
+    print(f"rotated {user}; its old password no longer works (connected sessions stay until they reconnect: "
+          f"restart the broker to cut them, RUNBOOK)", file=sys.stderr)
+
+
+def cmd_camp_revoke(a) -> None:
+    user = check_camp_name(a.name)
+    gone_pw = drop_user(PASSWD_CAMP, user)
+    gone_acl = False
+    if ACL.exists():
+        text, gone_acl = acl_remove(ACL.read_text(), user)
+        if gone_acl:
+            atomic_write(ACL, text, 0o600, BROKER_UID)
+    if not (gone_pw or gone_acl):
+        sys.exit(f"no such camp: {user}")
+    record_camp_count()
+    reload_broker()
+    print(f"revoked {user} (login {'removed' if gone_pw else 'absent'}, ACL {'removed' if gone_acl else 'absent'})",
+          file=sys.stderr)
+
+
+def cmd_camp_list(_a) -> None:
+    camps = acl_camps(ACL.read_text()) if ACL.exists() else {}
+    logins = {u for u in users(PASSWD_CAMP) if u.startswith("camp-")}
+    for c in sorted(set(camps) | logins):
+        flag = "" if (c in camps and c in logins) else "  (INCONSISTENT: " + ("no login" if c not in logins else "no ACL") + ")"
+        print(f"{c}\t{','.join(camps.get(c, []))}{flag}")
+
+
+def cmd_rotate_public(a) -> None:
+    pw = new_password()
+    try:
+        open("/dev/tty", "w").close()
+    except OSError:
+        sys.exit("no terminal (nothing changed)")
+    atomic_write(EFGW_PW, pw, 0o600, 0)
+    set_user(PASSWD, "efgw", pw)
+    reload_broker()
+    show(f"\nNEW public gateway login (efgw): {pw}\n"
+         "Every gateway with the OLD password stops uploading until it gets the new one:\n"
+         "EF firmware has it baked in (rebuild + reflash), the QR/site/ef27.yaml carry it.\n"
+         "Store it in 1Password (EF Mesh / efgw) now.\n", None)
+
+
+def cmd_show_public(_a) -> None:
+    if not EFGW_PW.exists():
+        sys.exit("no efgw password yet: run efmesh-secrets-init")
+    show(f"\npublic gateway login: efgw / {EFGW_PW.read_text().strip()}\n", None)
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="efmesh-logins", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("camp-add")
+    p.add_argument("name")
+    p.add_argument("--gateway", action="append", default=[], help="gateway node id, e.g. !a1b2c3d4 (repeat)")
+    p.add_argument("--card-file")
+    p.set_defaults(f=cmd_camp_add)
+    p = sub.add_parser("camp-rotate")
+    p.add_argument("name")
+    p.add_argument("--card-file")
+    p.set_defaults(f=cmd_camp_rotate)
+    p = sub.add_parser("camp-revoke")
+    p.add_argument("name")
+    p.set_defaults(f=cmd_camp_revoke)
+    sub.add_parser("camp-list").set_defaults(f=cmd_camp_list)
+    sub.add_parser("rotate-public").set_defaults(f=cmd_rotate_public)
+    sub.add_parser("show-public").set_defaults(f=cmd_show_public)
+    a = ap.parse_args(argv)
+    require_root()
+    os.umask(0o077)
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

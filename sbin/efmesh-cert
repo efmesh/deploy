@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Let's Encrypt certificate for the broker: one RSA cert with SANs mqtt.efmesh.com + camp-mqtt.efmesh.com.
+#
+# Why RSA and the X1 chain: the EF firmware (USERPREFS_EF_MQTT_VERIFY_TLS) pins ISRG Root X1 as its only
+# trust anchor, and an RSA leaf from Let's Encrypt chains R1x -> ISRG Root X1. An ECDSA leaf chains via
+# E-series intermediates to ISRG Root X2 (a cross-sign to X1 exists, but the firmware has not been
+# benched with it). So: --key-type rsa, and --preferred-chain "ISRG Root X1" in case Let's Encrypt
+# ever offers a different default chain. efmesh-cert check verifies the served chain against X1 only.
+#
+#   efmesh-cert issue    first issuance (HTTP-01 standalone on :80; DNS must already point here)
+#   efmesh-cert deploy   copy into secrets/tls for the broker and restart it (also certbot's deploy hook)
+#   efmesh-cert check    verify the live certificate on 8883, 8884 and 443/SNI against ISRG Root X1 only
+set -euo pipefail
+# shellcheck source=../lib/common.sh
+. "${EFMESH_LIB:-/usr/local/lib/efmesh}/common.sh"
+read -r -a NAMES <<<"${EFMESH_CERT_NAMES:-mqtt.efmesh.com camp-mqtt.efmesh.com}"
+LINEAGE=${NAMES[0]}
+EMAIL_FILE=$EFMESH_ETC/acme.email
+X1=${EFMESH_X1_PEM:-$EFMESH_DEPLOY_DIR/vendor/isrg-root-x1.pem}
+TLS=$EFMESH_CERTS
+BROKER_UID=${EFMESH_BROKER_UID:-1883}
+
+case "${1:-}" in
+issue)
+  [ "$(id -u)" = 0 ] || die "run as root"
+  email=$(head -n 1 "$EMAIL_FILE" 2>/dev/null) || die "put the ACME contact address in $EMAIL_FILE"
+  # This box's own global IPv4 addresses (no third-party "what is my IP" lookup).
+  mine=$(ip -4 -o addr show scope global | awk '{split($4,a,"/"); print a[1]}')
+  for n in "${NAMES[@]}"; do
+    got=$(getent ahostsv4 "$n" | awk 'NR==1{print $1}')
+    grep -qxF "${got:-none}" <<<"$mine" || die "$n resolves to '${got:-nothing}', not this box ($(tr '\n' ' ' <<<"$mine")): fix DNS first (docs/DNS.md)"
+  done
+  dom=(); for n in "${NAMES[@]}"; do dom+=(-d "$n"); done
+  certbot certonly --standalone --non-interactive --agree-tos -m "$email" \
+    --key-type rsa --rsa-key-size 3072 --preferred-chain "ISRG Root X1" \
+    --cert-name "$LINEAGE" "${dom[@]}" \
+    --deploy-hook "/usr/local/sbin/efmesh-cert deploy"
+  "$0" deploy
+  ;;
+deploy)
+  live=/etc/letsencrypt/live/$LINEAGE
+  [ -r "$live/fullchain.pem" ] || die "no certificate at $live"
+  openssl x509 -in "$live/cert.pem" -noout -text | grep -q 'rsaEncryption' || die "leaf is not RSA"
+  openssl verify -CAfile "$X1" -untrusted "$live/chain.pem" "$live/cert.pem" >/dev/null \
+    || die "certificate does not chain to ISRG Root X1: the EF firmware would refuse it"
+  # efmesh-stack mounts certs/ at /mosquitto/certs (server.*) and the site reads site.*. The default
+  # site on 443 only answers scanners and IP-literal visitors, so it reuses the broker certificate.
+  install -d -m 0711 "$TLS"
+  install -m 0600 -o "$BROKER_UID" -g "$BROKER_UID" "$live/fullchain.pem" "$TLS/server.crt"
+  install -m 0600 -o "$BROKER_UID" -g "$BROKER_UID" "$live/privkey.pem" "$TLS/server.key"
+  install -m 0600 -o root -g root "$live/fullchain.pem" "$TLS/site.crt"
+  install -m 0600 -o root -g root "$live/privkey.pem" "$TLS/site.key"
+  date -u +%FT%TZ > "$TLS/.acme"; chmod 0600 "$TLS/.acme"
+  log "installed certificate (expires $(openssl x509 -in "$live/cert.pem" -noout -enddate | cut -d= -f2))"
+  # mosquitto reads certificates at listener start: restart the broker (gateways reconnect in seconds).
+  if systemctl is-active --quiet efmesh-stack.service; then
+    efmesh_compose restart broker site || die "broker restart failed"
+  fi
+  ;;
+check)
+  host=${2:-${NAMES[0]}}
+  ok=0
+  for t in "$host:8883:${NAMES[0]}" "$host:8884:${NAMES[0]}" "$host:443:${NAMES[1]}"; do
+    IFS=: read -r h p sni <<<"$t"
+    if out=$(openssl s_client -connect "$h:$p" -servername "$sni" -verify_hostname "$sni" \
+               -CAfile "$X1" -verify_return_error </dev/null 2>&1) && grep -q 'Verify return code: 0' <<<"$out"; then
+      echo "ok   $h:$p (SNI $sni) chains to ISRG Root X1, hostname matches"
+    else
+      echo "FAIL $h:$p (SNI $sni): $(grep -m1 -E 'Verify return code|error' <<<"$out")"; ok=1
+    fi
+  done
+  exit "$ok"
+  ;;
+*) sed -n '2,15p' "$0"; exit 2 ;;
+esac

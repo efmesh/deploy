@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Deletes every row of raw node data on this host. Two modes:
+#
+#   efmesh-wipe --if-due                       (efmesh-wipe.timer, hourly) wipe only once festival
+#                                              end + 30 days has passed; otherwise exit 0.
+#   efmesh-wipe --now --confirm 'WIPE EF MESH DATA'   emergency wipe, any time (RUNBOOK).
+#
+# FAILS CLOSED:
+#   - If FESTIVAL_END is missing or invalid, the timer run stops the stack (no collection without a
+#     wipe date) and exits 1, which fires efmesh-alert@.
+#   - If any step or the final check fails, it writes $EFMESH_MARKERS/WIPE-FAILED, leaves the stack
+#     stopped (efmesh-guard refuses to start it while the marker exists) and exits 1.
+#   - Success writes $EFMESH_MARKERS/WIPED and disables the stack; the guard refuses to start it again
+#     until an operator starts a new season (RUNBOOK "New season").
+#
+# What is raw node data here (docs/STACK-CONTRACT.md): every Docker volume of the compose project
+# except the public terrain/land-cover caches. That is efmesh-ingest's `ingest_data` (SQLite DB +
+# internal busy/stats JSON) and `organiser_export` (heat.json), Sonoran's `tsdb_data`, `meshgraph_data` and `coverage_cache`. Sonoran's
+# dump service is off in production (profile "backup"); its host directory is removed if present.
+set -euo pipefail
+# shellcheck source=../lib/common.sh
+. "${EFMESH_LIB:-/usr/local/lib/efmesh}/common.sh"
+
+CONFIRM='WIPE EF MESH DATA'
+# Volumes that hold no node data (public elevation/land-cover tiles). Everything else is wiped.
+KEEP_VOLUMES_RE="^${EFMESH_PROJECT}_(terrain_cache|landcover_cache)$"
+SONORAN_DUMPS=$EFMESH_STACK_DIR/vendor/sonoran/backups
+
+mode=
+case "${1:-}" in
+  --if-due) mode=due ;;
+  --now) [ "${2:-}" = --confirm ] && [ "${3:-}" = "$CONFIRM" ] || die "usage: $0 --now --confirm '$CONFIRM'"; mode=now ;;
+  *) die "usage: $0 --if-due | --now --confirm '$CONFIRM'" ;;
+esac
+[ "$(id -u)" = 0 ] || die "run as root"
+mkdir -p "$EFMESH_MARKERS"
+
+if [ "$mode" = due ]; then
+  [ -e "$EFMESH_MARKERS/WIPED" ] && { log "already wiped ($(cat "$EFMESH_MARKERS/WIPED"))"; exit 0; }
+  if ! due=$(wipe_due_epoch); then
+    log "no valid festival end date: stopping collection (fail closed)"
+    systemctl stop efmesh-stack.service || true
+    exit 1
+  fi
+  if [ "$(date -u +%s)" -lt "$due" ]; then
+    log "not due until $(date -u -d "@$due" +%FT%TZ)"
+    exit 0
+  fi
+  log "festival end + 30 days passed ($(date -u -d "@$due" +%FT%TZ)): wiping"
+fi
+
+failed() {
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$EFMESH_MARKERS/WIPE-FAILED"
+  log "WIPE FAILED: $*; the stack stays stopped (efmesh-guard refuses while WIPE-FAILED exists)"
+  exit 1
+}
+trap 'failed "unexpected error at line $LINENO"' ERR
+
+# 1. Stop collection. The stack unit's ExecStop runs `compose down` (no -v: we choose the volumes).
+systemctl stop efmesh-stack.service || failed "could not stop efmesh-stack.service"
+if efmesh_compose ps -q 2>/dev/null | grep -q .; then
+  efmesh_compose down --remove-orphans || failed "compose down failed"
+fi
+
+# 2. Row-level wipe with the ingest's own code (secure_delete, WAL checkpoint, VACUUM), so freed
+#    pages are zeroed before the volume goes. Best effort: removing the volume is the guarantee.
+end=$(festival_end 2>/dev/null || echo 2000-01-01)
+if docker volume inspect "${EFMESH_PROJECT}_ingest_data" >/dev/null 2>&1; then
+  efmesh_compose run --rm --no-deps -T --entrypoint python efmesh-ingest \
+    -m efmesh_ingest.purge --db /var/lib/efmesh/efmesh.db --wipe --force --festival-end "$end" >/dev/null \
+    || log "warning: ingest purge --wipe failed; removing the volume anyway"
+fi
+
+# 3. Host-side dumps (should not exist: Sonoran's backup service is off in production).
+if [ -d "$SONORAN_DUMPS" ]; then
+  find "$SONORAN_DUMPS" -type f -exec shred -u -n 1 -z {} + || failed "shred in $SONORAN_DUMPS"
+  find "$SONORAN_DUMPS" -mindepth 1 -depth -delete || failed "delete in $SONORAN_DUMPS"
+fi
+
+# 4. Remove every project volume except the public caches.
+mapfile -t vols < <(docker volume ls -q --filter "label=com.docker.compose.project=$EFMESH_PROJECT")
+for v in "${vols[@]}"; do
+  [ -n "$v" ] || continue
+  if [[ "$v" =~ $KEEP_VOLUMES_RE ]]; then log "keeping public cache volume $v"; continue; fi
+  docker volume rm "$v" >/dev/null || failed "could not remove volume $v"
+  log "removed volume $v"
+done
+
+# 5. Journal: nft ban lines hold source IPs. Drop everything archived.
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+
+# 6. Verify, independently of the steps above.
+trap - ERR
+left=$(find "$SONORAN_DUMPS" -mindepth 1 2>/dev/null | head -n 5 || true)
+[ -z "$left" ] || failed "files remain: $left"
+if find "$EFMESH_STATE" /opt/efmesh /root /home -xdev \( -name '*.db' -o -name '*.db-wal' -o -name '*.sqlite*' -o -name 'busy.json' -o -name 'heat.json' -o -name '*.dump' -o -name '*.sql.gz' \) 2>/dev/null | grep -q .; then
+  failed "database-like files remain: $(find "$EFMESH_STATE" /opt/efmesh /root /home -xdev \( -name '*.db' -o -name '*.db-wal' -o -name '*.sqlite*' -o -name 'busy.json' -o -name 'heat.json' -o -name '*.dump' -o -name '*.sql.gz' \) 2>/dev/null | head -n 5 | tr '\n' ' ')"
+fi
+while read -r v; do
+  [ -z "$v" ] && continue
+  [[ "$v" =~ $KEEP_VOLUMES_RE ]] || failed "volume still present: $v"
+done < <(docker volume ls -q --filter "label=com.docker.compose.project=$EFMESH_PROJECT")
+
+rm -f "$EFMESH_MARKERS/WIPE-FAILED"
+printf '%s mode=%s\n' "$(date -u +%FT%TZ)" "$mode" > "$EFMESH_MARKERS/WIPED"
+systemctl disable efmesh-stack.service >/dev/null 2>&1 || true
+log "wipe complete and verified; stack disabled. Teardown: RUNBOOK 'After the festival'."

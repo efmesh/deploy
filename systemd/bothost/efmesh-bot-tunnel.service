@@ -1,0 +1,26 @@
+# BOT HOST: forwards 127.0.0.1:8787 here to the VPS's loopback-only ingest status endpoint over SSH.
+# On the VPS the efbot account can only open that one forward (authorized_keys restrict +
+# permitopen, no shell). The bot host's SSH credential lives in /etc/efmesh/secrets/bot-tunnel (0600).
+[Unit]
+Description=EF Mesh bot tunnel to the VPS status endpoint
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=efbot
+Group=efbot
+ExecStart=/usr/bin/ssh -N -T \
+  -i /etc/efmesh/secrets/bot-tunnel \
+  -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/efmesh/bot/known_hosts \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:8787:127.0.0.1:8787 efbot@mqtt.efmesh.com
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

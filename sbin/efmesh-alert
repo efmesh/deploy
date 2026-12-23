@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# efmesh-alert <unit>: called by efmesh-alert@.service (OnFailure= of the wipe, backup, cert and stack
+# units). Logs at priority err and, if a Kuma push URL is configured, pings it with status=down.
+# No texts: alerts go to the journal and to Kuma, which pages the operator on call.
+set -uo pipefail
+unit=${1:-unknown}
+logger -p user.err -t efmesh-alert "unit failed: $unit"
+url_file=/etc/efmesh/secrets/secrets/kuma_push_url
+if [ -r "$url_file" ]; then
+  # The push URL carries its token: pass it via a config on stdin, never argv.
+  { printf 'url = "%s?status=down&msg=%s"\n' "$(head -n 1 "$url_file")" "efmesh-${unit//[^A-Za-z0-9@._-]/_}"; } \
+    | curl -fsS -m 10 -K - -o /dev/null || logger -p user.err -t efmesh-alert "kuma push failed"
+fi
+exit 0

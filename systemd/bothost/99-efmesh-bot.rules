@@ -1,0 +1,4 @@
+# /etc/udev/rules.d/99-efmesh-bot.rules (BOT HOST). Gives the bot node a stable name and a systemd
+# device unit (dev-efmesh\x2dbot.device) so efmesh-bot.service only ever opens that one port.
+# Replace SERIAL with the node's USB serial: udevadm info -q property -n /dev/ttyACM0 | grep ID_SERIAL_SHORT
+SUBSYSTEM=="tty", ENV{ID_SERIAL_SHORT}=="REPLACE_WITH_BOT_NODE_USB_SERIAL", SYMLINK+="efmesh-bot", GROUP="dialout", MODE="0660", TAG+="systemd"

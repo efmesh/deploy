@@ -1,0 +1,11 @@
+Files copied from other local repos. Refresh with bootstrap/vendor.sh; never edit here.
+
+nftables-efmesh.nft
+  from:   ~/code/efmesh-broker deploy/nftables-efmesh.nft
+  commit: 45cf61db8e8dc17b79e959404988e6b7f29dc7dd
+  sha256: 67d5916b387007fc781c9428b6c3d6149c4782168fe4d458972e5020d2ddd008
+
+isrg-root-x1.pem
+  from:   macOS SystemRootCertificates.keychain ("ISRG Root X1")
+  sha256 fingerprint: 96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6
+  (the same anchor the EF firmware pins with USERPREFS_EF_MQTT_VERIFY_TLS; expires 2035-06-04)

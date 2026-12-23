@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Pause / resume the busy bot. Runs on the BOT HOST (the on-site machine with the bot node on USB),
+# not the VPS. The kill file makes the running bot drop every reply at once (efmesh-setup bot/run.js
+# checks it per packet), and stops it from starting (exit 3, which systemd does not restart).
+#   efmesh-bot-pause            pause now (no more transmissions)
+#   efmesh-bot-pause resume     remove the kill file and start the bot
+#   efmesh-bot-pause status
+# Cutting the VPS tunnel is NOT a pause: the bot would keep answering "crowd data is offline".
+set -euo pipefail
+KILL=${EFMESH_BOT_KILL:-/var/lib/efmesh/bot.KILL}
+case "${1:-pause}" in
+  pause)  install -d -m 0750 "$(dirname "$KILL")"; date -u +%FT%TZ > "$KILL"
+          echo "bot paused: $KILL exists (replies dropped now; it will not start while the file exists)" ;;
+  resume) rm -f "$KILL"; systemctl restart efmesh-bot.service; systemctl --no-pager status efmesh-bot.service | head -n 5 ;;
+  status) if [ -e "$KILL" ]; then echo "PAUSED since $(cat "$KILL")"; else echo "not paused"; fi
+          systemctl --no-pager is-active efmesh-bot.service || true ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac

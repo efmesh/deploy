@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# ExecStartPre of efmesh-stack.service. Refuses to start data collection unless every condition the
+# privacy promises depend on holds. Fails closed: any doubt = exit 1 = the stack does not start.
+#   - festival.env has a valid FESTIVAL_END (the wipe date is computed from it);
+#   - the wipe is not due yet, and no WIPED / WIPE-FAILED marker exists;
+#   - the wipe timer is enabled (so the 30-day promise has a clock);
+#   - /etc/efmesh/secrets is 0700 root and every file in it is 0600 (or 0400);
+#   - no stray HMAC / day key on disk (the ingest keeps those in memory only).
+set -euo pipefail
+# shellcheck source=../lib/common.sh
+. "${EFMESH_LIB:-/usr/local/lib/efmesh}/common.sh"
+
+fail=0
+no() { log "REFUSING TO START: $*"; fail=1; }
+
+due=$(wipe_due_epoch) || no "festival end date missing or invalid ($FESTIVAL_ENV)"
+if [ -n "${due:-}" ] && [ "$(date -u +%s)" -ge "$due" ]; then
+  no "festival end + 30 days has passed: raw data must be wiped, not collected"
+  systemctl start --no-block efmesh-wipe.service || true
+fi
+[ -e "$EFMESH_MARKERS/WIPED" ] && no "$EFMESH_MARKERS/WIPED exists (this season was wiped; see RUNBOOK 'New season')"
+[ -e "$EFMESH_MARKERS/WIPE-FAILED" ] && no "$EFMESH_MARKERS/WIPE-FAILED exists (RUNBOOK 'Emergency wipe')"
+if [ "${EFMESH_GUARD_SKIP_SYSTEMD:-0}" != 1 ]; then
+  systemctl is-enabled --quiet efmesh-wipe.timer || no "efmesh-wipe.timer is not enabled"
+fi
+
+if [ ! -d "$EFMESH_SECRETS" ]; then
+  no "$EFMESH_SECRETS missing"
+else
+  [ "$(stat -c '%a %U' "$EFMESH_SECRETS")" = "700 root" ] || no "$EFMESH_SECRETS must be 0700 root"
+  while IFS= read -r -d '' f; do
+    case "$(stat -c '%a' "$f")" in 600|400) ;; *) no "$f must be 0600 (is $(stat -c '%a' "$f"))";; esac
+  done < <(find "$EFMESH_SECRETS" -type f -print0)
+  while IFS= read -r -d '' d; do
+    case "$(stat -c '%a' "$d")" in 700|500|750|711) ;; *) no "$d must be 0700 (certs/ 0711)";; esac
+  done < <(find "$EFMESH_SECRETS" -mindepth 1 -type d -print0)
+fi
+
+# Production broker files: no test example camp, no test logins, an ACME (RSA, ISRG X1) certificate.
+if grep -qsE '^(camp-sherwood|observer|rogue):' "$EFMESH_BROKER_CONF/passwd" "$EFMESH_BROKER_CONF/passwd-camp" \
+   || grep -qsE 'camp-sherwood|!ca000001|^user (observer|rogue)' "$EFMESH_BROKER_CONF/acl"; then
+  no "test logins/example camp in the broker config (efmesh-stack init.py was re-run? RUNBOOK 'Secrets')"
+fi
+[ -e "$EFMESH_CERTS/.acme" ] || no "no ACME certificate installed (efmesh-cert issue)"
+if [ -f "$EFMESH_BROKER_CONF/passwd-camp" ] && [ -f "$EFMESH_MARKERS/camp-count" ]; then
+  have=$(grep -c '^camp-' "$EFMESH_BROKER_CONF/passwd-camp" || true)
+  [ "$have" -ge "$(cat "$EFMESH_MARKERS/camp-count")" ] || no "fewer camp logins ($have) than recorded ($(cat "$EFMESH_MARKERS/camp-count")): passwd-camp was overwritten?"
+fi
+
+if find "$EFMESH_ETC" "$EFMESH_STATE" -iname '*hmac*' -o -iname '*day_key*' -o -iname '*daykey*' 2>/dev/null | grep -q .; then
+  no "a file named like an HMAC/day key exists; the ingest keeps those in memory only"
+fi
+
+[ "$fail" = 0 ] || exit 1
+log "ok: wipe due $(date -u -d "@$due" +%FT%TZ)"

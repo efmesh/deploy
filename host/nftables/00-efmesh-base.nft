@@ -1,0 +1,58 @@
+#!/usr/sbin/nft -f
+# EF Mesh VPS base firewall: deny every NEW inbound connection to this host except the listed ports.
+#
+# Why prerouting and not input: Docker publishes container ports with DNAT in prerouting (priority
+# -100), and that traffic then goes through FORWARD, never INPUT. An input-chain policy would not
+# see it, so a stray `ports: "0.0.0.0:X"` in a compose file would be open to the internet. This
+# chain runs at -160, before DNAT and before the broker's per-IP limits (efmesh.nft, -150), and only
+# looks at packets addressed to this host (fib daddr type local) arriving from outside.
+# "accept" here is not final: allowed packets go on to efmesh.nft's limits. "drop" is final.
+#
+# Allowed inbound (NEW): 22 ssh (rate-limited per source), 80 (certbot HTTP-01 only, nothing else
+# listens there), 443 (SNI router: camp MQTT fallback + default site), 8883 (public gateways),
+# 8884 (camp gateways). Plus ICMP/ICMPv6 (rate-limited) and DHCP replies.
+# Loopback and Docker bridges are not filtered here (container-to-container and container-to-host).
+#
+# Load:   nft -f /etc/nftables.d/00-efmesh-base.nft  (idempotent: replaces only table inet efmesh_base)
+# Remove: nft delete table inet efmesh_base
+
+table inet efmesh_base
+delete table inet efmesh_base
+
+table inet efmesh_base {
+	set ssh_meter4 { type ipv4_addr; flags dynamic, timeout; timeout 10m; size 65535; }
+	set ssh_meter6 { type ipv6_addr; flags dynamic, timeout; timeout 10m; size 65535; }
+
+	counter base_drop {}
+	counter ssh_rate_drop {}
+
+	chain prerouting {
+		type filter hook prerouting priority -160; policy accept;
+
+		iifname "lo" accept
+		iifname "docker0" accept
+		iifname "br-*" accept
+		iifname "veth*" accept
+
+		ct state established,related accept
+		ct state invalid fib daddr type local drop
+
+		# Only traffic addressed to this host is filtered; nothing here routes for others.
+		fib daddr type local jump to_host
+	}
+
+	chain to_host {
+		meta l4proto icmp limit rate 50/second burst 100 packets accept
+		meta l4proto ipv6-icmp limit rate 100/second burst 200 packets accept
+		meta l4proto { icmp, ipv6-icmp } drop
+
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+
+		tcp dport 22 ct state new add @ssh_meter4 { ip saddr limit rate over 10/minute burst 20 packets } counter name ssh_rate_drop drop
+		tcp dport 22 ct state new add @ssh_meter6 { ip6 saddr and ffff:ffff:ffff:ffff:: limit rate over 10/minute burst 20 packets } counter name ssh_rate_drop drop
+		tcp dport { 22, 80, 443, 8883, 8884 } accept
+
+		counter name base_drop drop
+	}
+}
