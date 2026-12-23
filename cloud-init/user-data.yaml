@@ -8,6 +8,10 @@
 # bootstrap/bootstrap.sh (RUNBOOK "Deploy"); nothing here holds a secret.
 #
 # BEFORE USE replace the two REPLACE_ placeholders below with SSH PUBLIC keys (ssh-ed25519 AAAA...).
+#
+# Size: festival (Vultr vc2-4c-8gb, 4 vCPU / 8 GB, May-July).
+# One file per size, identical except the hostname and /etc/efmesh/size, which bootstrap.sh copies
+# into stack.env as EFMESH_SIZE (docs/COST.md "Two sizes", docs/RUNBOOK.md 13).
 
 hostname: efmesh-ef27
 preserve_hostname: false
@@ -262,6 +266,12 @@ write_files:
       kernel.dmesg_restrict = 1
       # Do not write core dumps of daemons holding credentials.
       fs.suid_dumpable = 0
+  - path: /etc/efmesh/size
+    permissions: '0644'
+    owner: root:root
+    defer: true
+    content: |
+      EFMESH_SIZE=festival
 
 runcmd:
   # Some images (Vultr's Ubuntu included) ship ufw enabled with only 22 open; our nftables tables

@@ -39,12 +39,23 @@ if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,a
      "$HERE"/bootstrap/*.sh "$HERE"/test/*.sh "$HERE"/lib/common.sh; then ok "shellcheck (all shell scripts)"; else bad "shellcheck"; fi
 python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" && ok "python compiles" || bad "python compile"
 python3 "$HERE/test/sizes.py" keys "$HERE/config/size" && ok "size profiles: same keys in every size, sizing keys only" || bad "size profile keys"
-python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init/user-data.yaml matches host/ (render --check)" || bad "user-data.yaml stale"
-python3 - "$HERE" <<'PY' && ok "YAML parses (user-data, compose override)" || bad "YAML parse"
+python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init user-data (all 3 sizes) matches host/ (render --check)" || bad "user-data stale"
+python3 - "$HERE" <<'PY' && ok "YAML parses (user-data x3 sizes, compose override); sizes differ only in hostname + /etc/efmesh/size" || bad "YAML parse / size files"
 import sys, yaml, pathlib
 r = pathlib.Path(sys.argv[1])
-for f in ("cloud-init/user-data.yaml", "compose/compose.prod.yaml"):
-    yaml.safe_load((r / f).read_text())
+docs = {}
+for f in ("cloud-init/user-data.yaml", "cloud-init/user-data.offseason.yaml", "cloud-init/user-data.offseason-2gb.yaml",
+          "compose/compose.prod.yaml"):
+    docs[f] = yaml.safe_load((r / f).read_text())
+def strip(d):
+    d = dict(d); d.pop("hostname")
+    d["write_files"] = [w for w in d["write_files"] if w["path"] != "/etc/efmesh/size"]
+    return d
+fest = docs["cloud-init/user-data.yaml"]
+for f, size in (("cloud-init/user-data.offseason.yaml", "offseason"), ("cloud-init/user-data.offseason-2gb.yaml", "offseason-2gb")):
+    assert strip(docs[f]) == strip(fest), f"{f} differs from user-data.yaml in more than hostname/size"
+    assert [w["content"] for w in docs[f]["write_files"] if w["path"] == "/etc/efmesh/size"] == [f"EFMESH_SIZE={size}\n"], f
+assert [w["content"] for w in fest["write_files"] if w["path"] == "/etc/efmesh/size"] == ["EFMESH_SIZE=festival\n"]
 PY
 if grep -rniI --exclude-dir=.git 'private[ _-]key' "$HERE" | grep -v 'test/validate.sh'; then
   bad "forbidden phrase found (use 'secret' or 'credential')"
@@ -236,9 +247,9 @@ fi
 echo "== cloud-init schema (Ubuntu 24.04 container; installs cloud-init from the Ubuntu archive)"
 waitload
 docker run --rm --name "$NAME-ci" -v "$HERE/cloud-init:/ci:ro" ubuntu:24.04 bash -c \
-  'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cloud-init >/dev/null 2>&1 && cloud-init --version && cloud-init schema --config-file /ci/user-data.yaml --annotate' \
+  'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cloud-init >/dev/null 2>&1 && cloud-init --version && for f in /ci/user-data.yaml /ci/user-data.offseason.yaml /ci/user-data.offseason-2gb.yaml; do cloud-init schema --config-file $f --annotate || exit 1; done' \
   > "$SCRATCH/ci.out" 2>&1
-if grep -q 'Valid schema' "$SCRATCH/ci.out"; then ok "cloud-init schema: $(grep -m1 -i 'cloud-init' "$SCRATCH/ci.out") / $(grep 'Valid schema' "$SCRATCH/ci.out")"; else bad "cloud-init schema: $(tail -n 8 "$SCRATCH/ci.out")"; fi
+if [ "$(grep -c 'Valid schema' "$SCRATCH/ci.out")" = 3 ]; then ok "cloud-init schema: $(grep -m1 -i 'cloud-init' "$SCRATCH/ci.out") / $(grep 'Valid schema' "$SCRATCH/ci.out" | sed 's|.*/ci/||' | tr '\n' ' ')"; else bad "cloud-init schema: $(tail -n 8 "$SCRATCH/ci.out")"; fi
 
 echo "== $pass passed, $fail failed"
 exit "$fail"
