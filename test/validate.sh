@@ -35,24 +35,25 @@ alive() { [ "$(docker inspect -f '{{.State.Running}}' "$NAME-mosq" 2>/dev/null)"
 run() { waitload; docker run --rm --name "$NAME-$1" --network none "${@:2}"; }
 
 echo "== static"
-if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose,migrate} \
+if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose,migrate,provision-ssh} \
      "$HERE"/bootstrap/*.sh "$HERE"/test/*.sh "$HERE"/lib/common.sh; then ok "shellcheck (all shell scripts)"; else bad "shellcheck"; fi
 python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" && ok "python compiles" || bad "python compile"
 python3 "$HERE/test/sizes.py" keys "$HERE/config/size" && ok "size profiles: same keys in every size, sizing keys only" || bad "size profile keys"
-python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init user-data (all 3 sizes) matches host/ (render --check)" || bad "user-data stale"
-python3 - "$HERE" <<'PY' && ok "YAML parses (user-data x3 sizes, compose override); sizes differ only in hostname + /etc/efmesh/size" || bad "YAML parse / size files"
+python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init user-data (all 4 sizes) matches host/ (render --check)" || bad "user-data stale"
+python3 - "$HERE" <<'PY' && ok "YAML parses (user-data x4 sizes, compose override); sizes differ only in hostname + /etc/efmesh/size" || bad "YAML parse / size files"
 import sys, yaml, pathlib
 r = pathlib.Path(sys.argv[1])
 docs = {}
-for f in ("cloud-init/user-data.yaml", "cloud-init/user-data.offseason.yaml", "cloud-init/user-data.offseason-2gb.yaml",
-          "compose/compose.prod.yaml"):
+for f in ("cloud-init/user-data.yaml", "cloud-init/user-data.yearround.yaml", "cloud-init/user-data.offseason.yaml",
+          "cloud-init/user-data.offseason-2gb.yaml", "compose/compose.prod.yaml"):
     docs[f] = yaml.safe_load((r / f).read_text())
 def strip(d):
     d = dict(d); d.pop("hostname")
     d["write_files"] = [w for w in d["write_files"] if w["path"] != "/etc/efmesh/size"]
     return d
 fest = docs["cloud-init/user-data.yaml"]
-for f, size in (("cloud-init/user-data.offseason.yaml", "offseason"), ("cloud-init/user-data.offseason-2gb.yaml", "offseason-2gb")):
+for f, size in (("cloud-init/user-data.yearround.yaml", "yearround"), ("cloud-init/user-data.offseason.yaml", "offseason"),
+                ("cloud-init/user-data.offseason-2gb.yaml", "offseason-2gb")):
     assert strip(docs[f]) == strip(fest), f"{f} differs from user-data.yaml in more than hostname/size"
     assert [w["content"] for w in docs[f]["write_files"] if w["path"] == "/etc/efmesh/size"] == [f"EFMESH_SIZE={size}\n"], f
 assert [w["content"] for w in fest["write_files"] if w["path"] == "/etc/efmesh/size"] == ["EFMESH_SIZE=festival\n"]
@@ -69,6 +70,38 @@ done
 { ! mig --size huge plan >/dev/null 2>&1 && ! mig --size offseason prepare >/dev/null 2>&1 \
   && ! mig --old a --new a --size festival retire >/dev/null 2>&1; } \
   && ok "efmesh-migrate refuses an unknown size, missing --old/--new, old = new" || bad "efmesh-migrate argument checks"
+# efmesh-provision-ssh: a dry run (the default) makes no ssh call; it refuses bad input; the filled
+# user-data parses and holds both keys and no placeholder.
+mkdir -p "$SCRATCH/prov"; P=$SCRATCH/prov
+echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidateOperatorKeyNotReal000000000000 op@test' > "$P/op.pub"
+echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidateBotHostKeyNotReal0000000000000' > "$P/bot.pub"
+printf -- '-----BEGIN OPENSSH %s KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n' PRIVATE > "$P/secret"
+prov() { PATH="$SCRATCH/fakebin:$PATH" "$HERE/sbin/efmesh-provision-ssh" "$@"; }
+rm -f "$SCRATCH/ssh-calls"
+prov --host ubuntu@192.0.2.10 --operator-pubkey "$P/op.pub" --bot-pubkey "$P/bot.pub" > "$P/dry.out" 2>&1; rc=$?
+{ [ "$rc" = 0 ] && [ ! -e "$SCRATCH/ssh-calls" ] && grep -q 'DRY RUN' "$P/dry.out" \
+  && grep -q '/var/lib/cloud/seed/nocloud/user-data' "$P/dry.out" && grep -q '/var/lib/cloud/seed/nocloud/meta-data' "$P/dry.out" \
+  && grep -q 'cloud-init clean --logs --reboot' "$P/dry.out" && grep -q 'efops@192.0.2.10' "$P/dry.out"; } \
+  && ok "efmesh-provision-ssh: dry run by default, no ssh call; shows the NoCloud seed, clean --reboot, the efops wait" \
+  || bad "efmesh-provision-ssh dry run: $(tail -n 3 "$P/dry.out")"
+{ ! prov --host ubuntu@192.0.2.10 --operator-pubkey "$P/secret" --bot-pubkey "$P/bot.pub" >/dev/null 2>&1 \
+  && ! prov --host ubuntu@192.0.2.10 --operator-pubkey "$P/op.pub" --bot-pubkey "$P/op.pub" >/dev/null 2>&1 \
+  && ! prov --host ubuntu@192.0.2.10 --size huge --operator-pubkey "$P/op.pub" --bot-pubkey "$P/bot.pub" >/dev/null 2>&1 \
+  && ! prov --operator-pubkey "$P/op.pub" --bot-pubkey "$P/bot.pub" >/dev/null 2>&1 \
+  && ! prov --host root@192.0.2.10 --operator-pubkey "$P/op.pub" --bot-pubkey "$P/bot.pub" >/dev/null 2>&1 \
+  && [ ! -e "$SCRATCH/ssh-calls" ]; } \
+  && ok "efmesh-provision-ssh refuses a secret key file, equal keys, an unknown size, no --host, root as the default user" \
+  || bad "efmesh-provision-ssh argument checks"
+prov --operator-pubkey "$P/op.pub" --bot-pubkey "$P/bot.pub" --print-user-data > "$SCRATCH/user-data.filled.yaml" 2>"$P/print.err"
+python3 - "$SCRATCH/user-data.filled.yaml" <<'PY2' && ok "efmesh-provision-ssh --print-user-data: YAML parses, both keys in, no key placeholder, size yearround" || bad "filled user-data: $(cat "$P/print.err")"
+import sys, yaml, re
+t = open(sys.argv[1]).read(); d = yaml.safe_load(t)
+assert not re.search(r"REPLACE_[A-Z_]*KEY", t)
+u = {x["name"]: x["ssh_authorized_keys"] for x in d["users"]}
+assert u["efops"] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidateOperatorKeyNotReal000000000000"], u
+assert u["efbot"][0].endswith(" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIValidateBotHostKeyNotReal0000000000000"), u
+assert [w["content"] for w in d["write_files"] if w["path"] == "/etc/efmesh/size"] == ["EFMESH_SIZE=yearround\n"]
+PY2
 if grep -rniI --exclude-dir=.git 'private[ _-]key' "$HERE" | grep -v 'test/validate.sh'; then
   bad "forbidden phrase found (use 'secret' or 'credential')"
 else ok "no forbidden phrase"; fi
@@ -127,12 +160,21 @@ run guard -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
   ! $g 2>/dev/null || { echo "guard accepted a size key in stack.env"; exit 1; }
   echo "EFMESH_SIZE=offseason-2gb" > /tmp/etc/stack.env
   $g 2>/dev/null || { echo "guard refused offseason-2gb on a 4 GB box"; exit 1; }
+  echo "EFMESH_SIZE=yearround" > /tmp/etc/stack.env
+  ! $g 2>/dev/null || { echo "guard started the yearround caps on a 4 GB box"; exit 1; }
+  echo "MemTotal:        8131000 kB" > /tmp/meminfo   # an "8 GB" box
+  ! $g 2>/dev/null || { echo "guard started the yearround caps on an 8 GB box"; exit 1; }
+  echo "MemTotal:       11960000 kB" > /tmp/meminfo   # a "12 GB" box, about 11.4 GiB
+  $g 2>&1 | grep -q "size yearround" || { echo "guard refused yearround on a 12 GB box"; $g; exit 1; }
+  out=$(/k/sbin/efmesh-wipe --if-due 2>&1 || true)
+  grep -q "run as root" <<<"$out" || grep -q "not due until 2027-07-28" <<<"$out" || { echo "wipe (yearround): $out"; exit 1; }
+  echo "MemTotal:        3995000 kB" > /tmp/meminfo
   echo "EFMESH_SIZE=offseason" > /tmp/etc/stack.env
   $g 2>/dev/null
   # wipe --if-due before the date: a no-op that exits 0
   out=$(/k/sbin/efmesh-wipe --if-due 2>&1 || true)
   grep -q "run as root" <<<"$out" || grep -q "not due until 2027-07-28" <<<"$out" || { echo "wipe: $out"; exit 1; }
-  echo guard-ok' | tail -n 1 | grep -q guard-ok && ok "guard: refuses no date, bad date, past wipe date, 0644 secret, example camp, WIPED, HMAC file, no/unknown size, festival size on 4 GB, size key in stack.env; wipe due = last day 24:00 UTC + 30 d" || bad "guard/wipe logic"
+  echo guard-ok' | tail -n 1 | grep -q guard-ok && ok "guard: refuses no date, bad date, past wipe date, 0644 secret, example camp, WIPED, HMAC file, no/unknown size, festival/yearround size on 4 GB, yearround on 8 GB (ok on 12 GB), size key in stack.env; wipe due = last day 24:00 UTC + 30 d" || bad "guard/wipe logic"
 
 echo "== efmesh-backup --restore (box move): allowlist only, size rewritten (throwaway Ubuntu container)"
 run restore -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
@@ -267,13 +309,13 @@ for name, s in d["services"].items():
 print("\n".join(bad)); sys.exit(1 if bad else 0)
 PY
     echo "== size profiles: docker compose config per size, every profile that can run in production on"
-    for size in offseason offseason-2gb festival; do
+    for size in yearround offseason offseason-2gb festival; do
       if dc --env-file "$HERE/config/size/$size.env" --profile access --profile organiser --profile sonoran-ingest config \
            > "$SCRATCH/size-$size.yaml" 2>>"$SCRATCH/config.err"; then ok "docker compose config renders for size $size"
       else bad "docker compose config for size $size: $(tail -n 3 "$SCRATCH/config.err")"; fi
     done
     python3 "$HERE/test/sizes.py" caps "$HERE/config/size" "$SCRATCH" \
-      && ok "sizes: caps fit each budget (4 GB <= 3.2 GiB, 2 GB <= 1.6 GiB, 8 GB <= 6.4 GiB), every small-box service capped, festival unchanged (4720/5232 MiB), values reach the services" \
+      && ok "sizes: caps fit each budget (12 GB <= 9.6 GiB, 4 GB <= 3.2 GiB, 2 GB <= 1.6 GiB, 8 GB <= 6.4 GiB), every small-box service capped, festival unchanged (4720/5232 MiB), values reach the services" \
       || bad "size caps"
     python3 "$HERE/test/sizes.py" same "$SCRATCH" \
       && ok "sizes differ ONLY in memory caps, Postgres sizing, Sonoran workers/job ceilings, ingest batch size (ACLs, TLS, retention, wipe, privacy flags identical)" \
@@ -289,10 +331,10 @@ fi
 
 echo "== cloud-init schema (Ubuntu 24.04 container; installs cloud-init from the Ubuntu archive)"
 waitload
-docker run --rm --name "$NAME-ci" -v "$HERE/cloud-init:/ci:ro" ubuntu:24.04 bash -c \
-  'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cloud-init >/dev/null 2>&1 && cloud-init --version && for f in /ci/user-data.yaml /ci/user-data.offseason.yaml /ci/user-data.offseason-2gb.yaml; do cloud-init schema --config-file $f --annotate || exit 1; done' \
+docker run --rm --name "$NAME-ci" -v "$HERE/cloud-init:/ci:ro" -v "$SCRATCH/user-data.filled.yaml:/filled/user-data.yaml:ro" ubuntu:24.04 bash -c \
+  'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cloud-init >/dev/null 2>&1 && cloud-init --version && for f in /ci/user-data.yaml /ci/user-data.yearround.yaml /ci/user-data.offseason.yaml /ci/user-data.offseason-2gb.yaml /filled/user-data.yaml; do cloud-init schema --config-file $f --annotate || exit 1; done' \
   > "$SCRATCH/ci.out" 2>&1
-if [ "$(grep -c 'Valid schema' "$SCRATCH/ci.out")" = 3 ]; then ok "cloud-init schema: $(grep -m1 -i 'cloud-init' "$SCRATCH/ci.out") / $(grep 'Valid schema' "$SCRATCH/ci.out" | sed 's|.*/ci/||' | tr '\n' ' ')"; else bad "cloud-init schema: $(tail -n 8 "$SCRATCH/ci.out")"; fi
+if [ "$(grep -c 'Valid schema' "$SCRATCH/ci.out")" = 5 ]; then ok "cloud-init schema: $(grep -m1 -i 'cloud-init' "$SCRATCH/ci.out") / $(grep 'Valid schema' "$SCRATCH/ci.out" | sed 's|.*/ci/||' | tr '\n' ' ')"; else bad "cloud-init schema: $(tail -n 8 "$SCRATCH/ci.out")"; fi
 
 echo "== $pass passed, $fail failed"
 exit "$fail"

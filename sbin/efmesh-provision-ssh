@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Remote commands are single-quoted on purpose (they expand on the box, not here).
+# shellcheck disable=SC2016,SC2029
+# Apply a size's cloud-init user-data to a FRESH Ubuntu 24.04 box over SSH, for a provider that does not
+# take user-data at creation (docs/PROVIDERS.md, OVHcloud). Runs on the OPERATOR MACHINE. DRY RUN BY
+# DEFAULT: it prints every command and runs nothing; add --execute to act. It never calls a cloud or
+# DNS API.
+#
+#   efmesh-provision-ssh --host USER@ADDR --operator-pubkey FILE --bot-pubkey FILE [--size SIZE]
+#                        [--default-user USER] [--timeout MIN] [--execute]
+#   efmesh-provision-ssh --size SIZE --operator-pubkey FILE --bot-pubkey FILE --print-user-data
+#
+#   --host             the provider's default user on the new box, e.g. ubuntu@203.0.113.7 (that user
+#                      needs passwordless sudo, as on Ubuntu cloud images). Connect once by hand first and
+#                      compare the host key fingerprint with the provider console: this script only uses
+#                      known host keys (StrictHostKeyChecking=yes), and the key does not change (see below).
+#   --operator-pubkey  the operator's SSH PUBLIC key file (becomes efops); --bot-pubkey: the bot host's
+#                      (becomes efbot). One line each; only the type and base64 are used (comment dropped).
+#   --size             yearround (default) | offseason | offseason-2gb | festival
+#   --default-user     the provider's default user to lock after cloud-init is done (default: the --host user)
+#   --timeout          minutes to wait for /etc/efmesh/CLOUD-INIT-DONE after the reboot (default 30)
+#   --print-user-data  write the filled user-data (public keys only) to stdout and exit; no SSH at all
+#
+# How (cloud-init's NoCloud datasource, docs/RUNBOOK.md 1 "No user-data at the provider"):
+#   1. preflight, read-only: Ubuntu 24.04, cloud-init present, the provider's first boot finished, box
+#      fresh (no /etc/efmesh/CLOUD-INIT-DONE, no /opt/efmesh), passwordless sudo;
+#   2. seed /var/lib/cloud/seed/nocloud/{user-data,meta-data} (root, 0600). meta-data has a NEW
+#      instance-id, so cloud-init treats the next boot as a first boot;
+#   3. /etc/cloud/cloud.cfg.d/99-efmesh-nocloud.cfg: datasource_list [NoCloud, None] (ds-identify then
+#      uses NoCloud without probing), network config disabled (the provider's netplan, IPv6 included,
+#      stays as it is), ssh_deletekeys false (the host key you verified stays valid);
+#   4. `cloud-init schema` on the seeded file, then `cloud-init clean --logs --reboot` (clean keeps
+#      /var/lib/cloud/seed);
+#   5. wait as efops (the user-data's sshd allows only efops and efbot) for /etc/efmesh/CLOUD-INIT-DONE,
+#      check `cloud-init status` and that the datasource is NoCloud;
+#   6. lock the provider's default user (password locked, account expired, authorized_keys removed).
+# NEVER delete /var/lib/cloud/seed/nocloud afterwards: with datasource_list [NoCloud, None] and no seed,
+# the next boot would fall back to the None datasource, a new instance id and an empty config.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+SIZES="yearround offseason offseason-2gb festival"
+HOST='' SIZE=yearround OPK='' BPK='' DEFUSER='' TIMEOUT=30 EXECUTE=0 PRINT=0
+SEED=/var/lib/cloud/seed/nocloud
+DROPIN=/etc/cloud/cloud.cfg.d/99-efmesh-nocloud.cfg
+
+usage() { sed -n '4,26p' "$0"; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --host) HOST=${2:-}; shift ;;
+    --size) SIZE=${2:-}; shift ;;
+    --operator-pubkey) OPK=${2:-}; shift ;;
+    --bot-pubkey) BPK=${2:-}; shift ;;
+    --default-user) DEFUSER=${2:-}; shift ;;
+    --timeout) TIMEOUT=${2:-}; shift ;;
+    --execute) EXECUTE=1 ;;
+    --print-user-data) PRINT=1 ;;
+    -h|--help) usage ;;
+    *) echo "unknown argument: $1" >&2; usage ;;
+  esac
+  shift
+done
+die() { echo "efmesh-provision-ssh: $*" >&2; exit 2; }
+case " $SIZES " in *" $SIZE "*) [ -n "$SIZE" ] ;; *) false ;; esac || die "--size: one of $SIZES"
+case "$TIMEOUT" in ''|*[!0-9]*) die "--timeout takes whole minutes" ;; esac
+[ -n "$OPK" ] && [ -n "$BPK" ] || die "--operator-pubkey and --bot-pubkey are required"
+
+# A public key file: exactly one line "TYPE BASE64 [comment]". Anything else (a secret key file, two keys,
+# a placeholder) is refused. Prints "TYPE BASE64".
+pubkey() {
+  local f=$1 n line
+  [ -f "$f" ] && [ -r "$f" ] || die "$f: not a readable file"
+  n=$(grep -c . "$f" || true)
+  [ "$n" = 1 ] || die "$f: expected exactly one public key line, found $n non-empty lines"
+  line=$(grep . "$f")
+  [[ "$line" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\ ([A-Za-z0-9+/]+={0,3})(\ .*)?$ ]] \
+    || die "$f: not an SSH public key line (ssh-ed25519 AAAA...)"
+  printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
+}
+op_key=$(pubkey "$OPK"); bot_key=$(pubkey "$BPK")
+[ "$op_key" != "$bot_key" ] || die "the operator and bot host keys must differ"
+
+file=$(python3 - "$HERE/cloud-init/render.py" "$SIZE" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("render", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m); print(m.SIZES[sys.argv[2]][0])
+PY
+)
+src=$HERE/$file
+python3 "$HERE/cloud-init/render.py" --check --size "$SIZE" >/dev/null 2>&1 || die "$file is out of date: run python3 cloud-init/render.py"
+WORK=$(mktemp -d); chmod 0700 "$WORK"; trap 'rm -rf "$WORK"' EXIT
+UD=$WORK/user-data
+OPKEY=$op_key BOTKEY=$bot_key python3 - "$src" "$UD" <<'PY'
+import os, re, sys
+t = open(sys.argv[1]).read()
+for ph, k in (("REPLACE_OPERATOR_SSH_PUBLIC_KEY", "OPKEY"), ("REPLACE_BOT_HOST_SSH_PUBLIC_KEY", "BOTKEY")):
+    if t.count(ph) != 1:
+        sys.exit(f"{ph} must appear exactly once in {sys.argv[1]}")
+    t = t.replace(ph, os.environ[k])
+if re.search(r"REPLACE_[A-Z_]*KEY\b", t):
+    sys.exit("a REPLACE_ key placeholder is left in the user-data")
+open(sys.argv[2], "w").write(t)
+PY
+chmod 0600 "$UD"
+if [ "$PRINT" = 1 ]; then cat "$UD"; exit 0; fi
+
+[ -n "$HOST" ] || die "--host USER@ADDR is required"
+[[ "$HOST" =~ ^([a-z_][a-z0-9_-]*)@([A-Za-z0-9.:_-]+)$ ]] || die "--host must be USER@ADDR"
+huser=${BASH_REMATCH[1]} addr=${BASH_REMATCH[2]}
+DEFUSER=${DEFUSER:-$huser}
+case "$DEFUSER" in root|efops|efbot) die "--default-user must be the provider's default user, not $DEFUSER" ;; esac
+[[ "$DEFUSER" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "--default-user: not a user name"
+EFOPS=efops@$addr
+hostname=$(sed -n 's/^hostname: \([a-z0-9-]*\)$/\1/p' "$UD")
+[ -n "$hostname" ] || die "no hostname in $file"
+IID=efmesh-$SIZE-$(date -u +%Y%m%dT%H%M%SZ)
+SSHO=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10)
+
+cat > "$WORK/meta-data" <<EOF
+instance-id: $IID
+local-hostname: $hostname
+EOF
+cat > "$WORK/dropin.cfg" <<'EOF'
+# Written by efmesh-provision-ssh (efmesh-deploy). The box was provisioned from the NoCloud seed in
+# /var/lib/cloud/seed/nocloud: never delete it (with this list and no seed, cloud-init would fall back to
+# the None datasource on the next boot).
+datasource_list: [ NoCloud, None ]
+# Keep the provider's network configuration (netplan, IPv6 included) exactly as the first boot wrote it.
+network: {config: disabled}
+# Keep the host keys the operator already verified against the provider console.
+ssh_deletekeys: false
+EOF
+
+say() { printf '\n== %s\n' "$*"; }
+# One remote step: ssh DEST 'sudo sh -c ...' [< stdin file]. Dry run prints it.
+step() {
+  local dest=$1 cmd=$2 in=${3:-/dev/null}
+  if [ "$EXECUTE" = 1 ]; then
+    ssh "${SSHO[@]}" "$dest" "$cmd" < "$in"
+  else
+    if [ "$in" = /dev/null ]; then printf "   ssh %s '%s'\n" "$dest" "$cmd"
+    else printf "   ssh %s '%s' < %s\n" "$dest" "$cmd" "${in##*/}"; fi
+  fi
+}
+[ "$EXECUTE" = 1 ] || echo "DRY RUN: nothing is run. Add --execute to act. Size $SIZE ($file), box $addr, instance-id $IID."
+
+say "1. preflight on $HOST (read-only)"
+step "$HOST" 'set -e; sudo -n true
+. /etc/os-release; [ "$ID $VERSION_ID" = "ubuntu 24.04" ] || { echo "not Ubuntu 24.04: $PRETTY_NAME"; exit 1; }
+command -v cloud-init >/dev/null || { echo "cloud-init is not installed"; exit 1; }
+sudo cloud-init status --wait >/dev/null || true
+[ ! -e /etc/efmesh/CLOUD-INIT-DONE ] && [ ! -e /opt/efmesh ] || { echo "not a fresh box: EF Mesh already here"; exit 1; }
+echo "ok: $PRETTY_NAME, cloud-init $(cloud-init --version 2>&1 | awk "{print \$NF}"), datasource $(cloud-id 2>/dev/null || echo unknown)"'
+
+say "2-3. seed $SEED and $DROPIN"
+step "$HOST" "sudo install -d -m 0700 -o root -g root $SEED"
+step "$HOST" "sudo install -m 0600 -o root -g root /dev/null $SEED/user-data && sudo tee $SEED/user-data >/dev/null" "$UD"
+step "$HOST" "sudo install -m 0600 -o root -g root /dev/null $SEED/meta-data && sudo tee $SEED/meta-data >/dev/null" "$WORK/meta-data"
+step "$HOST" "sudo install -m 0644 -o root -g root /dev/null $DROPIN && sudo tee $DROPIN >/dev/null" "$WORK/dropin.cfg"
+# A provider may disable cloud-init after its own first boot; the seed needs it on.
+step "$HOST" "sudo rm -f /etc/cloud/cloud-init.disabled"
+
+say "4. schema check, then cloud-init clean --logs --reboot (the connection drops here)"
+step "$HOST" "sudo cloud-init schema --config-file $SEED/user-data"
+if [ "$EXECUTE" = 1 ]; then
+  ssh "${SSHO[@]}" "$HOST" "sudo cloud-init clean --logs --reboot" </dev/null || true
+else
+  printf "   ssh %s '%s'\n" "$HOST" "sudo cloud-init clean --logs --reboot"
+fi
+
+say "5. wait (up to $TIMEOUT min) as $EFOPS for /etc/efmesh/CLOUD-INIT-DONE"
+CHECK='set -e; test -e /etc/efmesh/CLOUD-INIT-DONE
+s=0; sudo cloud-init status --long || s=$?
+[ "$s" = 0 ] || { echo "cloud-init status exit $s (1 = error, 2 = recoverable errors): read /var/log/cloud-init.log"; exit 1; }
+[ "$(cloud-id)" = nocloud ] || { echo "datasource is $(cloud-id), expected nocloud"; exit 1; }
+grep -qx "EFMESH_SIZE='"$SIZE"'" /etc/efmesh/size || { echo "/etc/efmesh/size is not '"$SIZE"'"; exit 1; }
+echo "ok: $(hostname), $(cat /etc/efmesh/size), cloud-init done at $(cat /etc/efmesh/CLOUD-INIT-DONE)"'
+if [ "$EXECUTE" = 1 ]; then
+  sleep 30
+  end=$(( $(date +%s) + TIMEOUT * 60 )) ready=0
+  while [ "$(date +%s)" -lt "$end" ]; do
+    if ssh "${SSHO[@]}" "$EFOPS" 'test -e /etc/efmesh/CLOUD-INIT-DONE' </dev/null 2>/dev/null; then ready=1; break; fi
+    sleep 20
+  done
+  [ "$ready" = 1 ] || { echo "no /etc/efmesh/CLOUD-INIT-DONE after $TIMEOUT min: open the provider console (RUNBOOK 1)" >&2; exit 1; }
+  ssh "${SSHO[@]}" "$EFOPS" "$CHECK" </dev/null || { echo "cloud-init finished with a problem: see above" >&2; exit 1; }
+else
+  printf '   until ssh %s test -e /etc/efmesh/CLOUD-INIT-DONE; do sleep 20; done\n' "$EFOPS"
+  printf "   ssh %s '%s'\n" "$EFOPS" "$CHECK"
+fi
+
+say "6. lock the provider's default user $DEFUSER (sshd already allows only efops and efbot)"
+step "$EFOPS" "id $DEFUSER >/dev/null 2>&1 || exit 0; sudo usermod --lock --expiredate 1 $DEFUSER && sudo rm -f ~$DEFUSER/.ssh/authorized_keys && echo locked $DEFUSER"
+
+say "next"
+echo "   RUNBOOK 1 step 2 (copy the code) as $EFOPS, then step 3 (bootstrap). Keep $SEED in place."
