@@ -2,11 +2,12 @@
 """Render the cloud-init user-data, one file per box size, from user-data.head.yaml + host/ + tail.
 
     python3 cloud-init/render.py                     # write every size's file
-    python3 cloud-init/render.py --size offseason    # write one
+    python3 cloud-init/render.py --size yearround    # write one
     python3 cloud-init/render.py --check             # exit 1 if any file is out of date (test/validate.sh)
 
-Sizes (config/size/<size>.env, docs/COST.md "Two sizes"):
-    festival       cloud-init/user-data.yaml               Vultr vc2-4c-8gb, May-July
+Sizes (config/size/<size>.env, docs/COST.md):
+    yearround      cloud-init/user-data.yearround.yaml     OVHcloud US VPS-3, 6 vCores / 12 GB, all year (primary)
+    festival       cloud-init/user-data.yaml               Vultr vc2-4c-8gb, May-July (Vultr: the alternative)
     offseason      cloud-init/user-data.offseason.yaml     Vultr vc2-2c-4gb, the rest of the year
     offseason-2gb  cloud-init/user-data.offseason-2gb.yaml a 2 GB box (tighter; measure first)
 The files differ only in the hostname and /etc/efmesh/size (EFMESH_SIZE=<size>), which bootstrap.sh copies
@@ -37,6 +38,8 @@ FILES = [  # (repo path, target path, mode)
 
 # size -> (rendered file, hostname, plan shown in the header)
 SIZES = {
+    "yearround": ("cloud-init/user-data.yearround.yaml", "efmesh-yearround",
+                  "OVHcloud US VPS-3, 6 vCores / 12 GB, all year"),
     "festival": ("cloud-init/user-data.yaml", "efmesh-ef27", "Vultr vc2-4c-8gb, 4 vCPU / 8 GB, May-July"),
     "offseason": ("cloud-init/user-data.offseason.yaml", "efmesh-offseason", "Vultr vc2-2c-4gb, 2 vCPU / 4 GB"),
     "offseason-2gb": ("cloud-init/user-data.offseason-2gb.yaml", "efmesh-offseason", "a 1 vCPU / 2 GB box"),
