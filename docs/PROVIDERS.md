@@ -41,9 +41,18 @@ creation, and names no US cities. They are believed to be **Vint Hill, VA** and 
      read 2026-12-23) says "a single weekly Automated backup is included as a free service option" and
      describes cancelling only the paid Premium option ("Close", irreversible, effective at renewal). It does
      **not** say the included weekly backup can be turned off.
-   - **If it cannot be turned off, that is a blocker: raise it with the owner before the stack ever starts.**
-     Ordering and bootstrapping are fine meanwhile (no node data exists before RUNBOOK 1 step 7). Do not
-     work around it on your own (for example by asking OVH to delete backups): that is the owner's call.
+   - **If it cannot be turned off, the owner's decision (2026-12-23) is to accept it and say so.** Before the
+     stack first starts (RUNBOOK 1 step 7), add this paragraph to the site's privacy page (efmesh-site,
+     `docs/docs/2027/mqtt.md`, under "Raw data is deleted 30 days after the festival") and note it in the
+     project log:
+
+     > **One weekly copy at our server host.** Our server host, OVHcloud, keeps one automatic copy of the
+     > server's disk each week, and we can't turn it off. Only OVH holds it; we never use it. Each new copy
+     > replaces the last, so anything we delete, including data you asked us to delete, can stay in that
+     > copy for up to 7 more days.
+
+     Only add it once the check above shows the backup is really on: the page must not claim a copy that
+     doesn't exist. Do not ask OVH to delete backups on your own.
    - No snapshots either, for the same reason.
 3. **Edge Network Firewall** (control panel: Network > Public IP Addresses > the VPS's IPv4 > Edge Network
    Firewall; OVH guide `https://docs.ovhcloud.com/en/guides/bare-metal-cloud/dedicated-servers/firewall-network`,
