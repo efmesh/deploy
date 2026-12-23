@@ -32,8 +32,61 @@ memory caps set in its `compose.yml` and Sonoran override, plus measured numbers
 If PREFLIGHT P6 goes the "no Sonoran ingest" way, a **2 vCPU / 4 GB** box (Vultr $20/mo, **$60** for 3 months)
 is enough.
 
-Measure on the real box in May: `docker stats`, plus `efmesh-ingest` stats JSON. Resize up or down in the
-console before June. Vultr resizes upward only, so start small only if you're happy to rebuild.
+Measure on the real box in May: `docker stats`, plus `efmesh-ingest` stats JSON. Vultr resizes upward only,
+so a move to another size is a rebuild: `sbin/efmesh-migrate` (RUNBOOK 13). For the year-round off-season box,
+see "Two sizes" below: these numbers are for the festival.
+
+## Two sizes: a year-round test server (off-season box + festival box)
+
+Will wants the server up all year so people can test their nodes any time, without paying for the 8 GB
+box all year. The kit now has three size profiles (`config/size/*.env`, picked by `EFMESH_SIZE` in
+stack.env, one cloud-init file each). Only sizing changes between them; every privacy and security setting
+(k >= 5, ACLs, TLS, 30-day retention, the festival-end wipe) is identical, and `test/validate.sh` proves it by
+comparing the merged compose models. Moving between sizes is a new box plus `sbin/efmesh-migrate`
+(RUNBOOK 13), because Vultr upgrades a plan but cannot downgrade it.
+
+Memory caps per service, MiB (`docker compose config`, every production profile on):
+
+| Service | offseason, 4 GB (vc2-2c-4gb) | offseason-2gb, 2 GB | festival, 8 GB (vc2-4c-8gb) | Measured locally 12-23 (peak) |
+|---|---|---|---|---|
+| TimescaleDB | 1024 (shared_buffers 256 MB, work_mem 4 MB, 40 conn.) | 512 (128 MB, 2 MB, 40) | 2048 (512 MB, 16 MB, 25) | 94-97 under a 320 cap |
+| Sonoran web (1 worker) | 384 | 192 | 768 | 109 |
+| Sonoran ingest | 256 | 160 | 512 | 80 |
+| Sonoran jobs | 512 | 400 | 768 | 376 (96 steady) |
+| efmesh-ingest (batch) | 192 (1000) | 96 (1000) | 512 (5000) | 36 |
+| broker | 128 | 64 | 512 | 4-7 |
+| router / site / organiser | 32 / 16 / 16 | 32 / 16 / 16 | 64 / 32 / 16 | 15 / 5 / - |
+| cloudflared | 64 (assumed) | 64 (assumed) | no cap (as before) | not measured |
+| **Total, long-running** | **2624 of a 3276 budget** (80 % of 4 GiB) | **1552 of 1638** | **5232** (4720 without Sonoran ingest), unchanged | |
+
+Sonoran's one-shot `migrate` is capped at 256 / 192 MiB on the small boxes and runs before web, ingest and
+jobs start, so it is not added to the total. The festival column is exactly the old 8 GB setup; its Postgres
+values are what timescaledb-tune picked for a 2 GB cap on 4 vCPUs, now pinned.
+
+Assumptions: off-season traffic is a few test nodes at a time. The databases stay small because ingest keeps
+30 days and Sonoran 1 day. cloudflared's 64 MiB is not measured. **2 GB is workable on paper but has little
+headroom**: Sonoran jobs (376 MB peak in the seeded run) gets 400 MiB. Start on 4 GB, run `docker stats` for a
+few weeks, then decide. `efmesh-guard` refuses to start a size on a box with less RAM than it needs.
+
+**A year, Vultr ORD.** Prices from the table below, read 2026-12-22. "Box-months" are whole months, as the
+672 h monthly cap makes a full month cost the monthly price.
+
+| | Festival box only, May-July (the plan above) | 4 GB Aug-Apr + 8 GB May-July | 2 GB Aug-Apr + 8 GB May-July |
+|---|---|---|---|
+| Off-season box | $0 | 9 x $20 = $180 | 9 x ~$10 = ~$90 (**unverified**: the 2 GB plan's price is not in this file) |
+| Festival box (vc2-4c-8gb) | 3 x $40 = $120 | $120 | $120 |
+| Reserved IPv4 (~$3/mo, lower confidence) | ~$9 | ~$36 (12 months) | ~$36 |
+| DDoS add-on, June only | $10 | $10 | $10 |
+| Two box moves (both boxes billed for a few hours each) | $0 | about $1-2 (hourly: $0.055/h for 8 GB; $20/672 h ≈ $0.03/h for 4 GB, derived) | about $1-2 |
+| **Year** | **about $139** | **about $347** | **about $257** (unverified) |
+| For comparison: 8 GB all 12 months | | 12 x $40 + ~$36 + $10 = about $526 | |
+
+Year-round on 4 GB costs about **$208 more** than the seasonal plan and about $180 less than keeping the 8 GB box
+all year. Both year-round columns are above PLAN section 11's $120-150 a year: that is Will's call.
+
+One gap: the festival-end wipe still ends the season. After the wipe (July 28) the off-season box can only
+start once the next festival's last day is set in `festival.env` (RUNBOOK 11 and 13). Until Will confirms
+it, there is no server, which saves those months.
 
 ## Providers compared
 

@@ -18,9 +18,11 @@ docs/COST.md). Nothing below has been done: no account was opened or used.
    | ICMP | | anywhere | path MTU, ping |
 
    Add the same rules for IPv6. Everything else is dropped.
-2. **Reserved IP**: IPv4 in Chicago (ORD). It keeps the address across a rebuild. Release it at teardown.
+2. **Reserved IP**: IPv4 in Chicago (ORD). It keeps the address across a rebuild and a move to another size
+   (RUNBOOK 13). Release it at teardown.
 3. **Deploy**:
-   - Cloud Compute, Shared CPU, Regular Performance, **vc2-4c-8gb**;
+   - Cloud Compute, Shared CPU, Regular Performance, **vc2-4c-8gb** for the festival, **vc2-2c-4gb** off-season
+     (docs/COST.md "Two sizes"; changing size later is a new box, RUNBOOK 13);
    - location **Chicago**;
    - image **Ubuntu 24.04 LTS x64**.
    Then:
@@ -28,8 +30,9 @@ docs/COST.md). Nothing below has been done: no account was opened or used.
      **DDoS Protection** on for June only;
    - attach the Reserved IP and the Firewall Group;
    - SSH keys: optional (cloud-init sets the operator key);
-   - hostname `efmesh-ef27`.
-4. **Cloud-Init User-Data**: paste `cloud-init/user-data.yaml` with the two `REPLACE_` public keys filled in.
+   - hostname `efmesh-ef27` (festival) or `efmesh-offseason`.
+4. **Cloud-Init User-Data**: paste the size's file (`cloud-init/user-data.yaml` for the festival,
+   `user-data.offseason.yaml` off-season) with the two `REPLACE_` public keys filled in.
    Vultr runs it on first boot; its "Startup Scripts" are not needed.
 5. **Watch the first boot** in the console (View Console): `cloud-init status --wait` ends with "done", and
    `/etc/efmesh/CLOUD-INIT-DONE` exists. Vultr's image has ufw on; cloud-init disables and purges it so our

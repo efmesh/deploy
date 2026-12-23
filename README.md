@@ -16,25 +16,30 @@ Will's Mac or other home hardware.
 | [docs/DNS.md](docs/DNS.md) | the records to create (listed, not created), and the auth recommendation for s.efmesh.com |
 | [docs/ORGANISER.md](docs/ORGANISER.md) | organiser pages (stage heat, crowd flow) on org.efmesh.com behind Access: plan, serving (efmesh-stack `organiser`, profile off), checks (nothing created) |
 | [docs/PROVIDERS.md](docs/PROVIDERS.md) | Vultr step by step; Hetzner and DigitalOcean notes |
-| [docs/COST.md](docs/COST.md) | box size from the stack's needs; dated, cited May-July prices for 3 providers |
+| [docs/COST.md](docs/COST.md) | box size from the stack's needs; dated, cited May-July prices for 3 providers; **"Two sizes"**: year-round off-season box vs festival box, limits and yearly cost |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) section 13 | change box size (off-season 4 GB <-> festival 8 GB): new box, `sbin/efmesh-migrate`, Reserved IP, TLS order |
 | [docs/STACK-CONTRACT.md](docs/STACK-CONTRACT.md) | what this kit expects from ~/code/efmesh-stack (and what it must change) |
 
 ## Layout
 
 ```
-cloud-init/user-data.yaml     base OS layer (rendered by cloud-init/render.py from host/ + head/tail)
+cloud-init/user-data*.yaml    base OS layer, one per size: user-data.yaml (festival), .offseason, .offseason-2gb
+                              (rendered by cloud-init/render.py from host/ + head/tail)
 bootstrap/bootstrap.sh        installs this kit on the box (idempotent; never starts the stack)
 bootstrap/vendor.sh           refresh vendor/ from ~/code/efmesh-broker (operator machine)
 host/                         sshd, nftables base table, journald, logrotate, docker, apt, sysctl
 vendor/                       efmesh-broker's nftables ruleset (pinned commit + sha256), ISRG Root X1
 config/*.example              /etc/efmesh/{festival.env,stack.env,backup.recipient,acme.email}
+config/size/*.env             size profiles (offseason, offseason-2gb, festival): sizing only, picked by EFMESH_SIZE
 compose/compose.prod.yaml     production override on top of efmesh-stack's compose.yml
 systemd/vps/                  stack, wipe (+timer), backup (+timer), sonoran-cleanup (+timer), alert@, certbot drop-in
 systemd/bothost/              busy bot + its SSH tunnel + udev rule (on-site machine, NOT the VPS)
 sbin/                         efmesh-guard, -wipe, -backup, -logins (camp cards), -ban, -cert,
-                              -secrets-init, -compose, -fw-reload, -alert, -bot-pause (bot host)
+                              -secrets-init, -compose, -fw-reload, -alert, -bot-pause (bot host),
+                              -migrate (operator machine: move to a box of another size, dry run by default)
 test/smoke.sh                 post-deploy smoke test (mosquitto_pub/sub, openssl, curl)
-test/validate.sh              local validation (shellcheck, nft -c, cloud-init schema, compose config, mosquitto)
+test/validate.sh              local validation (shellcheck, nft -c, cloud-init schema, compose config per size, mosquitto)
+test/sizes.py                 size-profile checks used by validate.sh (caps vs budget, sizes differ only in sizing)
 ```
 
 ## How the pieces fit

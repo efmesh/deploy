@@ -129,7 +129,22 @@ Names only. Ask the current owner for access; no credentials are in these repos.
 
 Before go-live, every promise is mapped to a check in `docs/PREFLIGHT.md`.
 
-## 6. Where to start
+## 6. One server all year, two sizes
+
+The server can stay up all year so people can test their nodes any time: a small **off-season** box (Vultr
+`vc2-2c-4gb`, 4 GB; a 2 GB profile exists but is tighter) and the 8 GB **festival** box for May-July.
+- `EFMESH_SIZE` in `/etc/efmesh/stack.env` picks `efmesh-deploy/config/size/<size>.env`: memory caps,
+  Postgres settings, Sonoran workers and job ceilings, ingest batch size. Nothing else. Privacy and security
+  settings are the same in every size, and `test/validate.sh` fails if they ever differ.
+- Each size has its own cloud-init file (`cloud-init/user-data.offseason.yaml`, `user-data.yaml` for the
+  festival), rendered by `cloud-init/render.py`.
+- Vultr cannot downgrade a plan, so changing size means a new box: `sbin/efmesh-migrate` (dry run unless
+  `--execute`) plus the human steps in `docs/RUNBOOK.md` section 13 (Reserved IP, AAAA records, destroy).
+  Node data never moves; the gateway login, bot token and tunnel token do.
+- Costs per year: `docs/COST.md` "Two sizes". The festival-end wipe still ends each season: after it, the
+  off-season box starts only once the next festival's date is set.
+
+## 7. Where to start
 
 1. Read this file, then `README.md` in efmesh-stack and efmesh-deploy.
 2. Run the tests in each repo (each README has the command), then `make up seed verify` in efmesh-stack.
