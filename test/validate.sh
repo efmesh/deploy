@@ -50,6 +50,9 @@ if grep -rniI --exclude-dir=.git 'private[ _-]key' "$HERE" | grep -v 'test/valid
 else ok "no forbidden phrase"; fi
 if grep -rnIE --exclude-dir=.git -- '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE' "$HERE"; then bad "credential material committed"; else ok "no credential material in the repo"; fi
 [ "${1:-}" = static ] && { echo "== $pass passed, $fail failed"; exit "$fail"; }
+# nginx -t on the organiser site config (a location-only directive at server level once stopped it starting).
+if run nginxt -v "$HERE/config/organiser-nginx.conf:/etc/nginx/conf.d/default.conf:ro" nginxinc/nginx-unprivileged:1.29-alpine nginx -t >/dev/null 2>&1; then
+  ok "nginx -t: config/organiser-nginx.conf"; else bad "nginx -t: config/organiser-nginx.conf"; fi
 
 echo "== nft -c (base table + vendored efmesh-broker ruleset), own netns"
 run nft --cap-add NET_ADMIN -v "$HERE/host/nftables:/b:ro" -v "$HERE/vendor:/v:ro" efm-nft-tools:1 \
