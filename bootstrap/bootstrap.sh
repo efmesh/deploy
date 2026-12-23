@@ -90,6 +90,20 @@ install -d -m 0750 -g adm /var/log/efmesh
 install -d -m 0700 /var/backups/efmesh
 [ -e /etc/efmesh/festival.env ] || install -m 0644 "$HERE/config/festival.env.example" /etc/efmesh/festival.env
 [ -e /etc/efmesh/stack.env ] || install -m 0644 "$HERE/config/stack.env.example" /etc/efmesh/stack.env
+# Box size: the size's cloud-init file writes /etc/efmesh/size (EFMESH_SIZE=...). Fill an empty or missing
+# EFMESH_SIZE in stack.env from it; never change a size that is already set (efmesh-migrate restore does that).
+marker=$(sed -n 's/^EFMESH_SIZE=\([a-z0-9-]*\)$/\1/p' /etc/efmesh/size 2>/dev/null | head -n 1)
+cur=$(sed -n 's/^EFMESH_SIZE=\([a-z0-9-]*\)[[:space:]]*$/\1/p' /etc/efmesh/stack.env | tail -n 1)
+if [ -n "$marker" ] && [ -z "$cur" ]; then
+  if grep -q '^EFMESH_SIZE=' /etc/efmesh/stack.env; then
+    sed -i "s/^EFMESH_SIZE=.*/EFMESH_SIZE=$marker/" /etc/efmesh/stack.env
+  else
+    echo "EFMESH_SIZE=$marker" >> /etc/efmesh/stack.env
+  fi
+  cur=$marker
+fi
+[ -n "$marker" ] && [ -n "$cur" ] && [ "$marker" != "$cur" ] \
+  && echo "warning: stack.env says EFMESH_SIZE=$cur, cloud-init said $marker (/etc/efmesh/size)"
 [ -e /etc/efmesh/backup.recipient ] || install -m 0644 "$HERE/config/backup.recipient.example" /etc/efmesh/backup.recipient
 [ -e /etc/efmesh/acme.email ] || install -m 0644 "$HERE/config/acme.email.example" /etc/efmesh/acme.email
 
@@ -102,6 +116,7 @@ systemctl enable --now efmesh-wipe.timer efmesh-backup.timer efmesh-sonoran-clea
 #   systemctl enable --now efmesh-stack.service
 
 say "next steps"
+grep -qE '^EFMESH_SIZE=[a-z]' /etc/efmesh/stack.env || echo "- set EFMESH_SIZE in /etc/efmesh/stack.env (offseason, offseason-2gb or festival)"
 grep -q '^FESTIVAL_END=20[0-9][0-9]-' /etc/efmesh/festival.env || echo "- set FESTIVAL_END in /etc/efmesh/festival.env (Will's date)"
 grep -q REPLACE /etc/efmesh/backup.recipient && echo "- put the age backup recipient in /etc/efmesh/backup.recipient"
 grep -q REPLACE /etc/efmesh/acme.email && echo "- put the ACME contact address in /etc/efmesh/acme.email"
