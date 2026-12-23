@@ -24,13 +24,15 @@ Dates used below (Will to confirm):
    - nothing else.
 2. Create a Reserved IP (IPv4) in **Chicago (ORD)**.
 3. Deploy a Cloud Compute instance:
-   - Regular Performance `vc2-4c-8gb`, region ORD, Ubuntu 24.04 x64;
+   - Regular Performance, region ORD, Ubuntu 24.04 x64, plan by size (docs/COST.md "Two sizes"):
+     `vc2-2c-4gb` off-season (hostname `efmesh-offseason`) or `vc2-4c-8gb` May-July (hostname `efmesh-ef27`);
    - IPv6 on;
    - auto backups **off**;
-   - attach the Reserved IP and the Firewall Group;
-   - hostname `efmesh-ef27`.
-4. Cloud-Init User-Data: paste `cloud-init/user-data.yaml` after replacing the two `REPLACE_` lines with the
-   operator's and the bot host's SSH **public** keys. Do this in the provider form, never in a committed file.
+   - attach the Reserved IP and the Firewall Group.
+4. Cloud-Init User-Data: paste the size's file, `cloud-init/user-data.offseason.yaml` (4 GB),
+   `user-data.offseason-2gb.yaml` (2 GB) or `user-data.yaml` (festival, 8 GB), after replacing the two
+   `REPLACE_` lines with the operator's and the bot host's SSH **public** keys. Do this in the provider form,
+   never in a committed file. It writes `/etc/efmesh/size`; bootstrap copies it into stack.env as `EFMESH_SIZE`.
 5. DNS (docs/DNS.md): create the A/AAAA records for `mqtt` and `camp-mqtt` (DNS only), then wait one TTL.
 
 **Step 2: copy the code (operator machine).** The VPS has no access to our git remotes; we ship git bundles.
@@ -257,3 +259,67 @@ journalctl -u efmesh-wipe -u efmesh-backup --since today
 ```
 Alerts (failed wipe, backup, cert or stack) go to the journal at priority err and, if configured, to Kuma
 (which pages the operator on call). They never send texts.
+
+## 13. Change box size (off-season 4 GB <-> festival 8 GB)
+
+Vultr can upgrade a plan in place but not downgrade it, so both directions build a **new box** from the
+size's cloud-init file, move the config and the Reserved IPv4, then wipe and delete the old box. The same
+steps go up (about May 1) and down (after the July wipe). `sbin/efmesh-migrate` runs them from the operator
+machine over SSH. It is a **dry run unless `--execute`** is given, and it never calls a cloud or DNS API:
+the IP move, the DNS change and the destroy are done by a human in the console.
+
+```
+efmesh-migrate --size festival plan                 # the whole procedure, for this size
+M="efmesh-migrate --old efops@<old box addr> --new efops@<new box addr> --size festival"
+$M prepare                                          # dry run: shows every command
+$M prepare   --execute --age-identity <(op read 'op://EF Mesh/<backup identity item>/identity')
+$M stop-old  --execute                              # outage starts
+#   HUMAN: Reserved IPv4 -> new instance; AAAA of mqtt + camp-mqtt -> new box's IPv6; wait one TTL
+$M start-new --execute -- --efgw-pw-file ~/efmesh/efgw.pw --camp camp-smoketest --camp-gw '!0000beef' --camp-pw-file ~/efmesh/smoketest.pw
+$M retire    --execute                              # only after start-new passed
+#   HUMAN: destroy the old instance (no snapshot); drop its host key from known_hosts
+```
+Use each box's own address for `--old`/`--new`, never `mqtt.efmesh.com`, which moves. After the IP move,
+reach the old box by its IPv6 or its console (whether Vultr leaves it an IPv4 is not verified).
+
+What each phase does:
+1. **Human, first:** create the new box (section 1 step 1, size's user-data, **no Reserved IP yet**), and
+   copy the code (section 1 step 2) at the **same commits** as the old box. Do not run bootstrap.
+2. **prepare** (old box keeps serving): checks the new box is fresh and of the size asked; carries
+   `efgw.pw` (the public gateway login: a new one would cut off every gateway), `status.token` (bot host),
+   `cloudflared.token` and `kuma_push_url` old -> new through an SSH pipe, before bootstrap, so init.py
+   keeps them; runs bootstrap; makes a fresh `efmesh-backup` on the old box, decrypts it on the operator
+   machine and pipes it into `efmesh-backup --restore SIZE` on the new box (allowlist only; it sets
+   `EFMESH_SIZE` and drops sizing keys from the old stack.env); re-hardens modes. The guard then refuses only
+   for the missing certificate. Every other credential (database, ingest and Sonoran logins) is new.
+3. **stop-old:** `systemctl disable --now efmesh-stack` on the old box. Its certificate stays valid, which
+   is what makes a rollback cheap.
+4. **Human:** move the Reserved IPv4 to the new instance. Check `ip -4 addr` on the new box shows it; if not,
+   add it as Vultr's reserved-IP docs say (netplan; not verified here). Point the AAAA records of `mqtt` and
+   `camp-mqtt` at the new box's IPv6 (or delete them for the move). The A records name the Reserved IP and
+   stay.
+5. **start-new:** `efmesh-cert issue` (refuses while an A or AAAA record still names another box), then the
+   stack, then `efmesh-cert check` and `smoke.sh --on-host`, then the smoke test from the operator machine.
+6. **Rollback** if start-new fails: move the IP and AAAA back, `sudo systemctl enable --now efmesh-stack` on
+   the old box.
+7. **retire:** `efmesh-wipe --now` on the old box and a check for `WIPED`, then a human destroys it.
+
+**MQTT TLS order.** The firmware trusts ISRG Root X1 only and checks the name, so any valid Let's Encrypt
+certificate for `mqtt.efmesh.com` works on either box, and the new box gets its own (no TLS key ever leaves
+a box). The order above means a gateway never meets an invalid certificate: the new box cannot serve before
+it has one (efmesh-guard refuses without it, and efmesh-secrets-init deletes the stack's self-signed test
+certificates), and certbot can only issue once the IP and AAAA point at the new box. During the outage
+(minutes: IP move, one TTL, issuance) gateways get a refused connection and retry. From then on certbot
+renews on the new box (`certbot.timer`). Let's Encrypt allows 5 duplicate certificates for the same names a
+week: keep moves under that.
+
+**Node data does not move.** Backups never hold it (section 10, `efmesh-backup`), so the new box starts
+empty. That costs little: efmesh-ingest keeps 30 days and Sonoran 1 day, and off-season traffic is a few test
+nodes, so at most a month of test-node counts is left behind, and the old box's copy is wiped before it is
+destroyed. The privacy settings are the same in every size (`test/validate.sh` compares the merged compose
+models), including the festival-end wipe.
+
+**The festival-end wipe still decides the season.** `FESTIVAL_END` moves with the config. Going up in May
+keeps the date; the wipe runs on the festival box on July 28. Going down after that is a **new season**
+(section 11): the restored `festival.env` holds the past date, so efmesh-guard refuses to start until the
+next festival's last day is set, with Will's OK. Until then there is no off-season server.

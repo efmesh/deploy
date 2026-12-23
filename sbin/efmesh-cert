@@ -26,9 +26,15 @@ issue)
   email=$(head -n 1 "$EMAIL_FILE" 2>/dev/null) || die "put the ACME contact address in $EMAIL_FILE"
   # This box's own global IPv4 addresses (no third-party "what is my IP" lookup).
   mine=$(ip -4 -o addr show scope global | awk '{split($4,a,"/"); print a[1]}')
+  # Let's Encrypt validates over IPv6 when a name has an AAAA record, so after a box move (RUNBOOK 13)
+  # a stale AAAA pointing at the old box fails the HTTP-01 check: every AAAA must be this box too.
+  mine6=$(ip -6 -o addr show scope global | awk '{split($4,a,"/"); print a[1]}')
   for n in "${NAMES[@]}"; do
     got=$(getent ahostsv4 "$n" | awk 'NR==1{print $1}')
     grep -qxF "${got:-none}" <<<"$mine" || die "$n resolves to '${got:-nothing}', not this box ($(tr '\n' ' ' <<<"$mine")): fix DNS first (docs/DNS.md)"
+    for g6 in $(getent ahostsv6 "$n" | awk '$1 !~ /^::ffff:/ {print $1}' | sort -u); do
+      grep -qxiF "$g6" <<<"$mine6" || die "$n has AAAA $g6, not this box ($(tr '\n' ' ' <<<"$mine6")): update or remove the AAAA record first (docs/DNS.md)"
+    done
   done
   dom=(); for n in "${NAMES[@]}"; do dom+=(-d "$n"); done
   certbot certonly --standalone --non-interactive --agree-tos -m "$email" \

@@ -18,8 +18,10 @@ Notes:
 - Use the **hostnames, never the IP**, in gateway configs. The SNI picks the camp route on 443, and the cert is
   checked by name.
 - A **reserved IPv4** keeps `<V4>` the same if the box is rebuilt, so gateway configs and DNS don't change mid-season.
-- `efmesh-cert issue` refuses to run until `mqtt` and `camp-mqtt` resolve to this box. Create the A/AAAA records
-  first, wait one TTL, then issue.
+- `efmesh-cert issue` refuses to run until `mqtt` and `camp-mqtt` resolve to this box, AAAA included (Let's
+  Encrypt validates over IPv6 when an AAAA exists). Create the A/AAAA records first, wait one TTL, then issue.
+- A **box move** (RUNBOOK 13, off-season <-> festival) keeps the A records (the Reserved IPv4 moves) but the
+  IPv6 is the instance's own: change both AAAA records to the new box, or delete them during the move.
 - The organiser pages (efmesh-pages `site/organiser/`: stage heat and crowd flow) get **no record yet**. The plan
   is `org.efmesh.com`: a second public hostname on the same tunnel and a second Access application, written up in
   `docs/ORGANISER.md` (not created; who is on its policy is Will's call). They must never be on the public site.
