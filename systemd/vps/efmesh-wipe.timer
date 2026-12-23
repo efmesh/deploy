@@ -1,0 +1,13 @@
+[Unit]
+Description=Check hourly whether the EF Mesh raw-data wipe is due
+
+[Timer]
+# Hourly, plus 5 min after every boot, and Persistent= catches up runs missed while powered off.
+# The script decides "due" from /etc/efmesh/festival.env, so no date is templated here.
+OnBootSec=5min
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

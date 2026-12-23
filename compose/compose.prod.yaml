@@ -1,0 +1,67 @@
+# Production override for efmesh-stack (~/code/efmesh-stack compose.yml). Used by efmesh-compose /
+# efmesh-stack.service as:
+#   docker compose -p efmesh --project-directory /opt/efmesh/stack \
+#     --env-file /etc/efmesh/stack.env --env-file /etc/efmesh/festival.env \
+#     -f /opt/efmesh/stack/compose.yml -f /opt/efmesh/deploy/compose/compose.prod.yaml ...
+# Only what production needs on top of the stack; everything else is the stack's. Service names are
+# the stack's (docs/STACK-CONTRACT.md).
+name: efmesh
+
+services:
+  efmesh-ingest:
+    # Same flags as the stack, except --festival-end has NO default here: without a real date the
+    # stack refuses to start (efmesh-guard checks festival.env first; this is the second lock).
+    command:
+      - --host=mqtt.efmesh.com
+      - --port=8883
+      - --cafile=/etc/ssl/certs/ca-certificates.crt
+      - --user=ingest
+      - --password-file=/run/secrets/ingest_mqtt
+      - --db=/var/lib/efmesh/efmesh.db
+      - --stages=/etc/efmesh/stages.geojson
+      - --busy-json=/var/lib/efmesh/internal/busy.json
+      - --stats-json=/var/lib/efmesh/internal/stats.json
+      # Organiser heat export, in its own volume (organiser_export), the only one the organiser server mounts.
+      - --heat-json=/var/lib/efmesh/internal/organiser/heat.json
+      - --festival-end=${FESTIVAL_END:?FESTIVAL_END must be set in /etc/efmesh/festival.env}
+      - --status-port=8787
+      - --status-host=127.0.0.1
+      - --status-token-file=/run/secrets/status_token
+      # PREFLIGHT P6 option c (Will 12-22): the sanitized feed, the ONLY one Sonoran reads (msh/EFS). Fails
+      # closed: nothing is forwarded unless efmesh-sonoran-cleanup.timer touched the stamp in the last 2 h.
+      - --sanitize-root=EFS
+      - --sanitize-cleanup-stamp=/run/efmesh-stamps/sonoran-cleanup.ok
+    security_opt: ["no-new-privileges:true"]
+    restart: always
+
+  broker:
+    restart: always
+
+  # org.efmesh.com (docs/ORGANISER.md). The stack defines it (profile `organiser`, read-only, non-root, pinned
+  # image, 16m); production only makes it restart always. Enable with COMPOSE_PROFILES=access,organiser once the
+  # org.efmesh.com Access application exists, never before.
+  organiser:
+    restart: always
+
+  # s.efmesh.com (Sonoran, Will only): Cloudflare Tunnel, outbound only, so no inbound web port exists
+  # for it. Access policy and the public hostname -> http://127.0.0.1:8000 mapping live in the
+  # Cloudflare dashboard (docs/DNS.md). Off unless the "access" profile is enabled in stack.env
+  # (COMPOSE_PROFILES=access).
+  cloudflared:
+    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:?pin a cloudflared version in stack.env}
+    profiles: ["access"]
+    restart: always
+    network_mode: host
+    user: "65532:65532"
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    # The token is read from a mounted file, never env or argv (`docker inspect` shows env).
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run", "--token-file", "/run/secrets/cloudflared_token"]
+    secrets: [cloudflared_token]
+
+secrets:
+  cloudflared_token:
+    file: /etc/efmesh/secrets/secrets/cloudflared.token

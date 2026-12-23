@@ -1,0 +1,46 @@
+# Runs on the BOT HOST: the on-site machine (Pi or laptop) with the bot node on USB. Not the VPS
+# (a VPS has no USB, and the bot must be in radio range). It reaches the VPS's loopback-only status
+# endpoint through efmesh-bot-tunnel.service, so its statusUrl stays http://127.0.0.1:8787.
+[Unit]
+Description=EF Mesh busy bot (DMs only; kill file /var/lib/efmesh/bot.KILL)
+Documentation=file:///opt/efmesh/deploy/docs/RUNBOOK.md
+Requires=efmesh-bot-tunnel.service
+After=efmesh-bot-tunnel.service dev-efmesh\x2dbot.device
+BindsTo=dev-efmesh\x2dbot.device
+# The pause switch: while the kill file exists the bot neither starts nor replies.
+ConditionPathExists=!/var/lib/efmesh/bot.KILL
+
+[Service]
+Type=simple
+User=efbot
+Group=efbot
+SupplementaryGroups=dialout
+WorkingDirectory=/opt/efmesh/setup
+ExecStart=/usr/bin/node bot/run.js --config /etc/efmesh/bot/config.json
+Restart=on-failure
+RestartSec=15
+# 3 = kill file present at start, 4 = wrong node on the port: never loop on those.
+RestartPreventExitStatus=3 4
+# Serial passthrough: only the one udev-named bot device (udev/99-efmesh-bot.rules makes
+# /dev/efmesh-bot for the bot node's USB serial number), nothing else.
+DevicePolicy=closed
+DeviceAllow=/dev/efmesh-bot rw
+# Network: loopback only (the tunnel's local end). No internet, no LAN.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/etc/efmesh
+ReadWritePaths=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryMax=256M
+# stdout/stderr -> journald (the bot logs no node ids or message text, efmesh-setup review L9).
+
+[Install]
+WantedBy=multi-user.target

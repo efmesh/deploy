@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the Sonoran DB cleanup every 30 minutes
+
+[Timer]
+# Every 30 min keeps the oldest row under 24.5 h, and two missed runs in a row still leave the stamp fresh
+# (efmesh-ingest's limit is 2 h). Persistent= catches up after downtime.
+OnBootSec=3min
+OnCalendar=*:00/30
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

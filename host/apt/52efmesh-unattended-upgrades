@@ -1,0 +1,15 @@
+// /etc/apt/apt.conf.d/52efmesh-unattended-upgrades
+// Security updates install daily. No automatic reboot: a reboot during EF drops every gateway.
+// The runbook checks /var/run/reboot-required weekly and reboots by hand outside festival days.
+Unattended-Upgrade::Allowed-Origins {
+	"${distro_id}:${distro_codename}-security";
+	"${distro_id}ESMApps:${distro_codename}-apps-security";
+	"${distro_id}ESM:${distro_codename}-infra-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+// Docker restarts every container when docker.io upgrades: before the festival run
+// `apt-mark hold docker.io containerd runc` (RUNBOOK "Festival freeze") and upgrade it by hand.
+Unattended-Upgrade::Package-Blacklist {
+};

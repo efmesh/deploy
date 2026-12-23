@@ -1,0 +1,11 @@
+[Unit]
+Description=EF Mesh festival end + 30 days wipe (no-op until due; fails closed)
+Documentation=file:///opt/efmesh/deploy/docs/RUNBOOK.md
+After=docker.service
+Wants=docker.service
+OnFailure=efmesh-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/efmesh-wipe --if-due
+TimeoutStartSec=1800

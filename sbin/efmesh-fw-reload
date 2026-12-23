@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Reload ONLY the EF Mesh nftables tables (never `systemctl reload nftables`: its flush ruleset
+# would wipe Docker's rules). Checks each file first. Note: reloading efmesh.nft empties its ban
+# sets and meters.
+set -euo pipefail
+for f in /etc/nftables.d/00-efmesh-base.nft /etc/nftables.d/50-efmesh.nft; do
+  nft -c -f "$f"
+done
+for f in /etc/nftables.d/00-efmesh-base.nft /etc/nftables.d/50-efmesh.nft; do
+  nft -f "$f"
+done
+nft list tables

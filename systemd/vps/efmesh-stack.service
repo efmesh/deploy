@@ -1,0 +1,26 @@
+[Unit]
+Description=EF Mesh stack (broker, SNI router, efmesh-ingest, Sonoran) via docker compose
+Documentation=file:///opt/efmesh/deploy/docs/RUNBOOK.md
+Requires=docker.service
+After=docker.service network-online.target nftables.service
+Wants=network-online.target
+# A missed wipe or a failed one: never collect.
+ConditionPathExists=!/var/lib/efmesh/state/WIPE-FAILED
+OnFailure=efmesh-alert@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Fails closed: no valid festival end date, wipe due/failed, secrets not 0600, wipe timer off,
+# test logins in the broker config, no ACME cert -> the stack does not start.
+ExecStartPre=/usr/local/sbin/efmesh-guard
+ExecStart=/usr/local/sbin/efmesh-compose up -d --remove-orphans --wait --wait-timeout 300
+ExecReload=/usr/local/sbin/efmesh-guard
+ExecReload=/usr/local/sbin/efmesh-compose up -d --remove-orphans --wait --wait-timeout 300
+# No -v: volumes hold the data until efmesh-wipe removes them on purpose.
+ExecStop=/usr/local/sbin/efmesh-compose down --remove-orphans
+TimeoutStartSec=600
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

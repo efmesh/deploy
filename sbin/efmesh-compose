@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# `docker compose` for the EF Mesh stack with the production files: efmesh-compose ps | logs broker | ...
+set -euo pipefail
+# shellcheck source=../lib/common.sh
+. "${EFMESH_LIB:-/usr/local/lib/efmesh}/common.sh"
+efmesh_compose "$@"

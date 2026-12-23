@@ -1,0 +1,19 @@
+[Unit]
+Description=Sonoran DB cleanup: nothing older than 24 h, no node unheard for 24 h (fails closed)
+Documentation=file:///opt/efmesh/stack/README.md
+After=docker.service efmesh-stack.service
+Wants=docker.service
+OnFailure=efmesh-alert@%n.service
+
+[Service]
+Type=oneshot
+# efmesh-stack scripts/sonoran_cleanup.py: SQL through psql inside the TimescaleDB container (postgres role,
+# local socket; no password on argv). Exit 0 only when every table is classified, the SQL ran and nothing
+# older than 24 h is left; only then is the stamp touched. Exit 1/2 -> no stamp -> after 2 h efmesh-ingest
+# stops feeding Sonoran (PREFLIGHT P6), and OnFailure alerts.
+# Skipped (not failed) while the stack is down, so the timer can be enabled at bootstrap.
+ExecCondition=/usr/bin/systemctl is-active --quiet efmesh-stack.service
+ExecStartPre=/usr/bin/install -d -m 0755 /var/lib/efmesh/state/stamps
+ExecStart=/usr/bin/python3 /opt/efmesh/stack/scripts/sonoran_cleanup.py --container efmesh-timescaledb-1 --stamp /var/lib/efmesh/state/stamps/sonoran-cleanup.ok
+TimeoutStartSec=900
+Nice=10

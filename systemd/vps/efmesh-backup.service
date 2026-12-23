@@ -1,0 +1,9 @@
+[Unit]
+Description=EF Mesh config backup (allowlist, age-encrypted, never raw node data)
+OnFailure=efmesh-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/efmesh-backup
+Nice=10
+IOSchedulingClass=idle
