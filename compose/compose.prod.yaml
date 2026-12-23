@@ -2,6 +2,7 @@
 # efmesh-stack.service as:
 #   docker compose -p efmesh --project-directory /opt/efmesh/stack \
 #     --env-file /etc/efmesh/stack.env --env-file /etc/efmesh/festival.env \
+#     --env-file /opt/efmesh/deploy/config/size/$EFMESH_SIZE.env \
 #     -f /opt/efmesh/stack/compose.yml -f /opt/efmesh/deploy/compose/compose.prod.yaml ...
 # Only what production needs on top of the stack; everything else is the stack's. Service names are
 # the stack's (docs/STACK-CONTRACT.md).
@@ -21,6 +22,8 @@ services:
       - --stages=/etc/efmesh/stages.geojson
       - --busy-json=/var/lib/efmesh/internal/busy.json
       - --stats-json=/var/lib/efmesh/internal/stats.json
+      # From the size profile (config/size/*.env); 5000 = efmesh-ingest's default (festival).
+      - --batch-size=${INGEST_BATCH_SIZE:-5000}
       # Organiser heat export, in its own volume (organiser_export), the only one the organiser server mounts.
       - --heat-json=/var/lib/efmesh/internal/organiser/heat.json
       - --festival-end=${FESTIVAL_END:?FESTIVAL_END must be set in /etc/efmesh/festival.env}
@@ -55,6 +58,8 @@ services:
     user: "65532:65532"
     security_opt: ["no-new-privileges:true"]
     read_only: true
+    # Size profile: capped on the small boxes, 0 (no cap, as before) at the festival.
+    mem_limit: ${CLOUDFLARED_MEM:-0}
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

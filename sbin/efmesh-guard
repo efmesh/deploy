@@ -5,7 +5,9 @@
 #   - the wipe is not due yet, and no WIPED / WIPE-FAILED marker exists;
 #   - the wipe timer is enabled (so the 30-day promise has a clock);
 #   - /etc/efmesh/secrets is 0700 root and every file in it is 0600 (or 0400);
-#   - no stray HMAC / day key on disk (the ingest keeps those in memory only).
+#   - no stray HMAC / day key on disk (the ingest keeps those in memory only);
+#   - a known size profile (EFMESH_SIZE in stack.env), none of its keys overridden in stack.env, and
+#     at least the RAM that profile needs (so the festival caps never land on a small box).
 set -euo pipefail
 # shellcheck source=../lib/common.sh
 . "${EFMESH_LIB:-/usr/local/lib/efmesh}/common.sh"
@@ -51,5 +53,20 @@ if find "$EFMESH_ETC" "$EFMESH_STATE" -iname '*hmac*' -o -iname '*day_key*' -o -
   no "a file named like an HMAC/day key exists; the ingest keeps those in memory only"
 fi
 
+# Size profile (docs/COST.md "Two sizes"). Sizing only; a bad one is refused, never guessed.
+if size=$(efmesh_size); then
+  prof=$EFMESH_SIZE_DIR/$size.env
+  while IFS= read -r k; do
+    grep -qE "^[[:space:]]*$k=" "$STACK_ENV" && no "$STACK_ENV sets $k, which belongs to the size profile ($prof): remove it"
+  done < <(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$prof")
+  need=$(sed -n 's/^EFMESH_MIN_MEMTOTAL_MIB=\([0-9]*\)$/\1/p' "$prof")
+  have=$(awk '/^MemTotal:/{print int($2/1024)}' "${EFMESH_MEMINFO:-/proc/meminfo}")
+  if [ -z "$need" ] || [ -z "$have" ]; then no "cannot compare RAM with size $size"
+  elif [ "$have" -lt "$need" ]; then no "size $size needs MemTotal >= $need MiB, this box has $have MiB (wrong EFMESH_SIZE?)"
+  fi
+else
+  no "no valid size profile (EFMESH_SIZE in $STACK_ENV)"
+fi
+
 [ "$fail" = 0 ] || exit 1
-log "ok: wipe due $(date -u -d "@$due" +%FT%TZ)"
+log "ok: size ${size:-?}, wipe due $(date -u -d "@$due" +%FT%TZ)"

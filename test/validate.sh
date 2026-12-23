@@ -37,7 +37,8 @@ run() { waitload; docker run --rm --name "$NAME-$1" --network none "${@:2}"; }
 echo "== static"
 if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose} \
      "$HERE"/bootstrap/*.sh "$HERE"/test/*.sh "$HERE"/lib/common.sh; then ok "shellcheck (all shell scripts)"; else bad "shellcheck"; fi
-python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" && ok "python compiles" || bad "python compile"
+python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" && ok "python compiles" || bad "python compile"
+python3 "$HERE/test/sizes.py" keys "$HERE/config/size" && ok "size profiles: same keys in every size, sizing keys only" || bad "size profile keys"
 python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init/user-data.yaml matches host/ (render --check)" || bad "user-data.yaml stale"
 python3 - "$HERE" <<'PY' && ok "YAML parses (user-data, compose override)" || bad "YAML parse"
 import sys, yaml, pathlib
@@ -63,7 +64,10 @@ echo "== guard + wipe date logic (Ubuntu 24.04 userland: GNU date/stat)"
 run guard -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
   set -e
   export EFMESH_LIB=/k/lib EFMESH_ETC=/tmp/etc EFMESH_STATE=/tmp/state EFMESH_MARKERS=/tmp/state/state EFMESH_GUARD_SKIP_SYSTEMD=1
+  export EFMESH_SIZE_DIR=/k/config/size EFMESH_MEMINFO=/tmp/meminfo
   systemctl() { :; }; export -f systemctl
+  echo "MemTotal:        3995000 kB" > /tmp/meminfo   # what a "4 GB" VPS reports, about 3.8 GiB
+  mkdir -p /tmp/etc; echo "EFMESH_SIZE=offseason" > /tmp/etc/stack.env
   mkdir -p /tmp/etc/secrets/broker /tmp/etc/secrets/certs /tmp/state/state
   chmod 700 /tmp/etc/secrets /tmp/etc/secrets/broker; chmod 711 /tmp/etc/secrets/certs
   : > /tmp/etc/secrets/certs/.acme; chmod 600 /tmp/etc/secrets/certs/.acme
@@ -89,11 +93,23 @@ run guard -v "$HERE:/k:ro" ubuntu:24.04 bash -c '
   rm /tmp/state/state/WIPED; touch /tmp/etc/hmac.key
   ! $g 2>/dev/null || { echo "guard accepted an HMAC key on disk"; exit 1; }
   rm /tmp/etc/hmac.key
+  $g 2>&1 | grep -q "size offseason" || { echo "guard did not report the size"; $g; exit 1; }
+  echo "EFMESH_SIZE=" > /tmp/etc/stack.env
+  ! $g 2>/dev/null || { echo "guard started without a size"; exit 1; }
+  echo "EFMESH_SIZE=huge" > /tmp/etc/stack.env
+  ! $g 2>/dev/null || { echo "guard accepted an unknown size"; exit 1; }
+  echo "EFMESH_SIZE=festival" > /tmp/etc/stack.env
+  ! $g 2>/dev/null || { echo "guard started the festival caps on a 4 GB box"; exit 1; }
+  printf "EFMESH_SIZE=offseason\nTSDB_MEM=3g\n" > /tmp/etc/stack.env
+  ! $g 2>/dev/null || { echo "guard accepted a size key in stack.env"; exit 1; }
+  echo "EFMESH_SIZE=offseason-2gb" > /tmp/etc/stack.env
+  $g 2>/dev/null || { echo "guard refused offseason-2gb on a 4 GB box"; exit 1; }
+  echo "EFMESH_SIZE=offseason" > /tmp/etc/stack.env
   $g 2>/dev/null
   # wipe --if-due before the date: a no-op that exits 0
   out=$(/k/sbin/efmesh-wipe --if-due 2>&1 || true)
   grep -q "run as root" <<<"$out" || grep -q "not due until 2027-07-28" <<<"$out" || { echo "wipe: $out"; exit 1; }
-  echo guard-ok' | tail -n 1 | grep -q guard-ok && ok "guard: refuses no date, bad date, past wipe date, 0644 secret, example camp, WIPED, HMAC file; wipe due = last day 24:00 UTC + 30 d" || bad "guard/wipe logic"
+  echo guard-ok' | tail -n 1 | grep -q guard-ok && ok "guard: refuses no date, bad date, past wipe date, 0644 secret, example camp, WIPED, HMAC file, no/unknown size, festival size on 4 GB, size key in stack.env; wipe due = last day 24:00 UTC + 30 d" || bad "guard/wipe logic"
 
 echo "== efmesh-logins: hashes and camp ACL accepted by a real mosquitto 2, reload by SIGHUP"
 mkdir -p "$SCRATCH/etc/secrets/broker" "$SCRATCH/etc/secrets/secrets" "$SCRATCH/state" "$SCRATCH/cards"
@@ -196,6 +212,18 @@ for name, s in d["services"].items():
             bad.append(f"{name}:{ip}:{pub}")
 print("\n".join(bad)); sys.exit(1 if bad else 0)
 PY
+    echo "== size profiles: docker compose config per size, every profile that can run in production on"
+    for size in offseason offseason-2gb festival; do
+      if dc --env-file "$HERE/config/size/$size.env" --profile access --profile organiser --profile sonoran-ingest config \
+           > "$SCRATCH/size-$size.yaml" 2>>"$SCRATCH/config.err"; then ok "docker compose config renders for size $size"
+      else bad "docker compose config for size $size: $(tail -n 3 "$SCRATCH/config.err")"; fi
+    done
+    python3 "$HERE/test/sizes.py" caps "$HERE/config/size" "$SCRATCH" \
+      && ok "sizes: caps fit each budget (4 GB <= 3.2 GiB, 2 GB <= 1.6 GiB, 8 GB <= 6.4 GiB), every small-box service capped, festival unchanged (4720/5232 MiB), values reach the services" \
+      || bad "size caps"
+    python3 "$HERE/test/sizes.py" same "$SCRATCH" \
+      && ok "sizes differ ONLY in memory caps, Postgres sizing, Sonoran workers/job ceilings, ingest batch size (ACLs, TLS, retention, wipe, privacy flags identical)" \
+      || bad "sizes differ in more than sizing"
     echo FESTIVAL_END= > "$SCRATCH/festival.env"
     dc config >/dev/null 2>&1 && bad "compose accepted an empty FESTIVAL_END" || ok "compose refuses an empty FESTIVAL_END"
   else
