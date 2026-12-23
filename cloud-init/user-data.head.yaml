@@ -8,8 +8,12 @@
 # bootstrap/bootstrap.sh (RUNBOOK "Deploy"); nothing here holds a secret.
 #
 # BEFORE USE replace the two REPLACE_ placeholders below with SSH PUBLIC keys (ssh-ed25519 AAAA...).
+#
+# Size: @SIZE@ (@PLAN@).
+# One file per size, identical except the hostname and /etc/efmesh/size, which bootstrap.sh copies
+# into stack.env as EFMESH_SIZE (docs/COST.md "Two sizes", docs/RUNBOOK.md 13).
 
-hostname: efmesh-ef27
+hostname: @HOSTNAME@
 preserve_hostname: false
 timezone: Etc/UTC
 locale: C.UTF-8
