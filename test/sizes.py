@@ -16,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-SIZES = ("offseason", "offseason-2gb", "festival")
+SIZES = ("yearround", "offseason", "offseason-2gb", "festival")  # festival last (the reference)
 MiB = 2**20
 # Every key a size file may set. Nothing about privacy or security: retention, k >= 5, ACLs, TLS, the wipe
 # and the compose profiles are not size settings.

@@ -116,7 +116,7 @@ systemctl enable --now efmesh-wipe.timer efmesh-backup.timer efmesh-sonoran-clea
 #   systemctl enable --now efmesh-stack.service
 
 say "next steps"
-grep -qE '^EFMESH_SIZE=[a-z]' /etc/efmesh/stack.env || echo "- set EFMESH_SIZE in /etc/efmesh/stack.env (offseason, offseason-2gb or festival)"
+grep -qE '^EFMESH_SIZE=[a-z]' /etc/efmesh/stack.env || echo "- set EFMESH_SIZE in /etc/efmesh/stack.env (yearround, offseason, offseason-2gb or festival)"
 grep -q '^FESTIVAL_END=20[0-9][0-9]-' /etc/efmesh/festival.env || echo "- set FESTIVAL_END in /etc/efmesh/festival.env (Will's date)"
 grep -q REPLACE /etc/efmesh/backup.recipient && echo "- put the age backup recipient in /etc/efmesh/backup.recipient"
 grep -q REPLACE /etc/efmesh/acme.email && echo "- put the ACME contact address in /etc/efmesh/acme.email"

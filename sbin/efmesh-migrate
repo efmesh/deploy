@@ -14,7 +14,7 @@
 #
 #   SSH      ssh destination of a box, e.g. efops@203.0.113.7 or an ssh_config alias. Use the boxes'
 #            own addresses, not mqtt.efmesh.com (that name moves during the cutover).
-#   SIZE     the NEW box's size: offseason | offseason-2gb | festival (its cloud-init file wrote
+#   SIZE     the NEW box's size: yearround | offseason | offseason-2gb | festival (its cloud-init file wrote
 #            /etc/efmesh/size; this must match).
 #   PHASE    plan       print the whole procedure (default)
 #            prepare    new box: check it is fresh, carry efgw / bot / tunnel / alert credentials over
@@ -30,7 +30,7 @@
 # and streamed straight into `efmesh-backup --restore` on the new box.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-SIZES="offseason offseason-2gb festival"
+SIZES="yearround offseason offseason-2gb festival"
 OLD='' NEW='' SIZE='' IDENTITY='' EXECUTE=0 PHASE=plan
 SMOKE=()
 SECRETS=/etc/efmesh/secrets/secrets

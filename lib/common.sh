@@ -21,7 +21,7 @@ EFMESH_LOG_DIR=${EFMESH_LOG_DIR:-/var/log/efmesh}
 FESTIVAL_ENV=${FESTIVAL_ENV:-$EFMESH_ETC/festival.env}
 STACK_ENV=${STACK_ENV:-$EFMESH_ETC/stack.env}
 # Size profiles (docs/COST.md "Two sizes"): config/size/<name>.env in this kit.
-EFMESH_SIZES="offseason offseason-2gb festival"
+EFMESH_SIZES="yearround offseason offseason-2gb festival"
 EFMESH_SIZE_DIR=${EFMESH_SIZE_DIR:-$EFMESH_DEPLOY_DIR/config/size}
 
 log()  { printf '%s %s: %s\n' "$(date -u +%FT%TZ)" "${0##*/}" "$*" >&2; }
