@@ -10,7 +10,8 @@ Run every command on the VPS as `efops` with `sudo` unless the section says "ope
 Dates used below (Will to confirm):
 - EF runs June 24-27, 2027 (last day **2027-06-27**).
 - The wipe is due **2027-07-28 00:00 UTC**.
-- The box lives about **May 1 to July 31**.
+- The box: **one OVHcloud US VPS-3 (size `yearround`) all year** (primary plan since 2026-12-23). On the Vultr
+  alternative it lives about May 1 to July 31, with an optional off-season box (section 13).
 
 ---
 
@@ -18,7 +19,18 @@ Dates used below (Will to confirm):
 
 **Step 0 (Will):** approve the provider and size (docs/COST.md), the auth method (docs/DNS.md) and the dates.
 
-**Step 1: create the box (Vultr; docs/PROVIDERS.md for the others).**
+**Step 1: create the box.**
+
+*OVHcloud US VPS-3 (primary; docs/PROVIDERS.md "OVHcloud US" has the detail):*
+1. Order a VPS-3 in a US location with Ubuntu 24.04. **Turn off or decline the included weekly backup**, and
+   check that none is listed; if it can't be turned off, stop and raise it with the owner (PROVIDERS step 2).
+2. Edge Network Firewall on the VPS's IPv4 with the rules in PROVIDERS step 3 (ends with DENY all). IPv6 has
+   no edge firewall: the box's nftables is the filter there.
+3. User-data: if the order form takes it, paste the yearround file with the keys filled in. Otherwise (the
+   expected case) use **"No user-data at the provider"** below, then continue with step 5 here.
+4. No Reserved IP: the VPS's own IPv4 is the address all year. Check IPv6 (PROVIDERS step 6) before any AAAA.
+
+*Vultr (alternative):*
 1. Create a Firewall Group `efmesh`:
    - accept TCP 22, 80, 443, 8883 and 8884, plus ICMP, from anywhere, on v4 and v6;
    - nothing else.
@@ -33,7 +45,42 @@ Dates used below (Will to confirm):
    `user-data.offseason-2gb.yaml` (2 GB) or `user-data.yaml` (festival, 8 GB), after replacing the two
    `REPLACE_` lines with the operator's and the bot host's SSH **public** keys. Do this in the provider form,
    never in a committed file. It writes `/etc/efmesh/size`; bootstrap copies it into stack.env as `EFMESH_SIZE`.
-5. DNS (docs/DNS.md): create the A/AAAA records for `mqtt` and `camp-mqtt` (DNS only), then wait one TTL.
+5. DNS (docs/DNS.md), either provider: create the A/AAAA records for `mqtt` and `camp-mqtt` (DNS only), then wait one TTL.
+
+**No user-data at the provider: `sbin/efmesh-provision-ssh` (operator machine).** For a fresh Ubuntu 24.04
+box that came up with the provider's own image and default user (OVH: assumed `ubuntu`, with your SSH key or
+the login OVH sent). Dry run unless `--execute`.
+```
+ssh ubuntu@<box ipv4>      # once by hand: compare the host key fingerprint with the provider console
+P="sbin/efmesh-provision-ssh --host ubuntu@<box ipv4> --size yearround --operator-pubkey ~/.ssh/efops.pub --bot-pubkey <bot host .pub>"
+$P                          # dry run: prints every command, runs nothing
+$P --execute                # seeds, reboots, waits up to 30 min (--timeout) for CLOUD-INIT-DONE
+```
+How it works (cloud-init's NoCloud datasource, the method cloud-init documents for re-running itself):
+- it copies the size's rendered user-data, with the two public keys filled in, to
+  `/var/lib/cloud/seed/nocloud/user-data`, and a `meta-data` with a **new `instance-id`** (cloud-init treats a
+  new instance id as a first boot);
+- it writes `/etc/cloud/cloud.cfg.d/99-efmesh-nocloud.cfg`: `datasource_list: [ NoCloud, None ]`, so ds-identify
+  takes NoCloud without probing the provider; `network: {config: disabled}`, so the provider's netplan (IPv6
+  included) is left as it is; `ssh_deletekeys: false`, so the host key you just verified stays;
+- `cloud-init schema` on the seeded file, then `cloud-init clean --logs --reboot`; `clean` keeps
+  `/var/lib/cloud/seed`;
+- after the reboot cloud-init runs our user-data as a first boot: efops and efbot, SSH hardening (only those two
+  may log in from then on), packages, firewall, Docker, `/etc/efmesh/CLOUD-INIT-DONE`. The script waits for it
+  as efops, checks `cloud-init status` and that `cloud-id` says `nocloud`, then locks the provider's default
+  user.
+- **Never delete `/var/lib/cloud/seed/nocloud`**: without it, the `[NoCloud, None]` list makes the next boot fall
+  back to the None datasource, a new instance id and an empty config.
+
+Sources, read 2026-12-23: `https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html` (user-data
+and meta-data both required, meta-data needs an instance-id, a changed instance-id means a fresh start);
+`https://docs.cloud-init.io/en/latest/howto/rerun_cloud_init.html` (`cloud-init clean --logs --reboot`, "as if
+cloud-init never ran"); `https://docs.cloud-init.io/en/latest/reference/network-config.html` (`network: {config:
+disabled}` in cloud.cfg.d); `https://docs.cloud-init.io/en/latest/reference/modules.html` (`ssh_deletekeys`,
+default true; omitting `default` from `users` skips the default user); cloud-init's source,
+`tools/ds-identify` (checks `/var/lib/cloud/seed/nocloud` for meta-data and user-data; a list of one datasource
+plus None is used as is) and `cloudinit/cmd/clean.py` (keeps `seed/` unless `--seed`). **Not yet run on a real
+OVH box**: watch the first run in the OVH console (KVM) in case the reboot or the network does something else.
 
 **Step 2: copy the code (operator machine).** The VPS has no access to our git remotes; we ship git bundles.
 ```
@@ -220,7 +267,8 @@ provider. Destroying the disk is the wipe of last resort.
   Unhold after.
 - Unattended security upgrades keep running, with no automatic reboot. Check `/var/run/reboot-required` and
   reboot by hand only outside EF days.
-- Vultr DDoS protection on for June (docs/COST.md).
+- DDoS: OVH includes it, always on (nothing to do). On the Vultr alternative, turn its DDoS protection on for
+  June (docs/COST.md).
 - `efmesh-cert check` and `systemctl list-timers 'efmesh*' certbot.timer`. The certificate must not expire
   between June 15 and July 5. Renew early with `certbot renew --force-renewal` if needed.
 
@@ -233,9 +281,10 @@ provider. Destroying the disk is the wipe of last resort.
    the wipe.
 3. Copy the last config backup off the box if wanted for 2028 (`efmesh-backup --print-latest`, scp). It holds no
    node data.
-4. Destroy the instance at the provider. **Take no snapshot**: a snapshot taken before the wipe would carry raw
+4. **Year-round OVH box: keep it** and skip steps 4-5. Go to section 11 "One year-round box after the wipe".
+   Vultr, or ending the service: destroy the instance at the provider. **Take no snapshot**: a snapshot taken before the wipe would carry raw
    data, and after it there is nothing worth keeping, because cloud-init rebuilds the box.
-5. Release the Reserved IP (it bills while held). Delete the `mqtt`, `camp-mqtt` and `s` DNS records. Delete the
+5. Vultr: release the Reserved IP (it bills while held). Delete the `mqtt`, `camp-mqtt` and `s` DNS records. Delete the
    tunnel and the Access application.
 6. Revoke the camp logins (they die with the box) and archive the 1Password items. Keep the age identity only
    if a backup is kept.
@@ -247,6 +296,38 @@ On a new box, follow section 1. On the same box:
 - remove `/var/lib/efmesh/state/WIPED` only with Will's OK;
 - set the new `FESTIVAL_END`;
 - `systemctl enable --now efmesh-stack`.
+
+### One year-round box after the wipe (OVH, size `yearround`)
+
+The festival-end wipe runs on schedule on the year-round box too; the size profile changes nothing about it
+(`test/validate.sh` checks the yearround model is the festival's except for sizing, and runs the guard and
+the wipe's due check with it). What happens on **2027-07-28 00:00 UTC**:
+- efmesh-ingest stops keeping anything; within the hour `efmesh-wipe.timer` stops the stack, removes every
+  data volume, verifies, writes `WIPED` and **disables** `efmesh-stack.service`.
+- The box stays up with no node data: OS, `/etc/efmesh` (config, secrets, certificate), the public terrain
+  caches. certbot keeps renewing (standalone on :80; it needs no stack), and the config backup timer keeps
+  running. The wipe timer then only logs "already wiped" each hour (no alert), and the Sonoran cleanup is
+  skipped while the stack is down.
+- **efmesh-guard refuses to start** while `WIPED` exists and while `FESTIVAL_END` is the past date, so gateways
+  and test nodes get a refused connection on 8883/8884 until the next season starts. Nothing is collected in
+  that gap. That gap is the gap noted in docs/COST.md.
+
+What the operator does, in order:
+1. Check the wipe: `/var/lib/efmesh/state/WIPED` exists, `journalctl -u efmesh-wipe` says "verified",
+   `docker volume ls` shows only the terrain and land-cover caches. If `WIPE-FAILED`: section 8.
+2. Confirm the OVH backup is still off (docs/PROVIDERS.md step 2): no backup listed.
+3. Wait for **the owner to confirm the next festival's last day** (and the OK to collect again). Until then, leave
+   the stack stopped. Do not invent a date: `FESTIVAL_END` decides when the next wipe is due.
+4. Then, on the same box (no rebuild, no box move): `sudoedit /etc/efmesh/festival.env` (new `FESTIVAL_END`),
+   `sudo rm /var/lib/efmesh/state/WIPED`, `sudo efmesh-guard` (must say `ok: size yearround, wipe due ...`),
+   `sudo systemctl enable --now efmesh-stack`, then section 2 (smoke test). The stack starts with empty
+   databases; the camp logins, the efgw login and the certificate are unchanged.
+5. If the year's firmware or Sonoran pin changed, update the code first (section 1 step 2, then
+   `bootstrap.sh`, which never starts the stack).
+
+The owner's decision, not the operator's: whether the server should accept test nodes between the wipe and the
+day the next date is known. The only way to do that would be to set a provisional `FESTIVAL_END`; the hourly
+30-day purge would still apply, but the date drives the wipe and the published promises, so it is the owner's call.
 
 ## 12. Everyday commands
 
@@ -261,6 +342,10 @@ Alerts (failed wipe, backup, cert or stack) go to the journal at priority err an
 (which pages the operator on call). They never send texts.
 
 ## 13. Change box size (off-season 4 GB <-> festival 8 GB)
+
+**Vultr alternative only.** The OVH year-round box (`yearround`) never changes size. `efmesh-migrate` also
+moves to a new box of the same size (for example a replacement OVH VPS with new addresses: there is no
+Reserved IP to move, so update the A and AAAA records instead, docs/PROVIDERS.md step 5).
 
 Vultr can upgrade a plan in place but not downgrade it, so both directions build a **new box** from the
 size's cloud-init file, move the config and the Reserved IPv4, then wipe and delete the old box. The same

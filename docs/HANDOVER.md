@@ -106,8 +106,9 @@ Names only. Ask the current owner for access; no credentials are in these repos.
 - **Cloudflare**: DNS for `efmesh.com` (assumed; `docs/DNS.md` says to confirm first), and Zero Trust: a
   Tunnel plus Access applications for `s.efmesh.com` (Sonoran) and `org.efmesh.com` (organiser pages). Neither
   Access application exists yet. Plans: `docs/DNS.md`, `docs/ORGANISER.md`.
-- **Vultr**: the planned VPS (Chicago, reserved IPv4). **Not bought.** Steps and sizing: `docs/PROVIDERS.md`,
-  `docs/COST.md`.
+- **OVHcloud US**: the planned VPS, one VPS-3 (6 vCores, 12 GB) all year, owner's decision 2026-12-23.
+  **Not bought.** Its included weekly backup must be off. Steps and sizing: `docs/PROVIDERS.md`, `docs/COST.md`.
+- **Vultr**: the documented alternative (Chicago, Reserved IPv4, two sizes). Not used.
 - **GitHub**: the `efmesh` organization (site on GitHub Pages, public source repos).
 - **1Password**: vault "EF Mesh", the store for every credential a human needs again (`docs/SECRETS.md`).
 - **Uptime Kuma push URL** (optional): alert target for `sbin/efmesh-alert`.
@@ -129,20 +130,24 @@ Names only. Ask the current owner for access; no credentials are in these repos.
 
 Before go-live, every promise is mapped to a check in `docs/PREFLIGHT.md`.
 
-## 6. One server all year, two sizes
+## 6. One server all year
 
-The server can stay up all year so people can test their nodes any time: a small **off-season** box (Vultr
-`vc2-2c-4gb`, 4 GB; a 2 GB profile exists but is tighter) and the 8 GB **festival** box for May-July.
-- `EFMESH_SIZE` in `/etc/efmesh/stack.env` picks `efmesh-deploy/config/size/<size>.env`: memory caps,
-  Postgres settings, Sonoran workers and job ceilings, ingest batch size. Nothing else. Privacy and security
-  settings are the same in every size, and `test/validate.sh` fails if they ever differ.
-- Each size has its own cloud-init file (`cloud-init/user-data.offseason.yaml`, `user-data.yaml` for the
-  festival), rendered by `cloud-init/render.py`.
-- Vultr cannot downgrade a plan, so changing size means a new box: `sbin/efmesh-migrate` (dry run unless
-  `--execute`) plus the human steps in `docs/RUNBOOK.md` section 13 (Reserved IP, AAAA records, destroy).
-  Node data never moves; the gateway login, bot token and tunnel token do.
-- Costs per year: `docs/COST.md` "Two sizes". The festival-end wipe still ends each season: after it, the
-  off-season box starts only once the next festival's date is set.
+The plan (owner's decision, 2026-12-23) is **one OVHcloud US VPS-3** (6 vCores, 12 GB, 100 GB NVMe, about
+$148 a year with DDoS and the IPv4 included), running all year so people can test their nodes any time, and
+carrying the festival on the same box. No box moves and no Reserved IP.
+- `EFMESH_SIZE=yearround` in `/etc/efmesh/stack.env` picks `efmesh-deploy/config/size/yearround.env`: memory
+  caps, Postgres settings, Sonoran workers and job ceilings, ingest batch size. Nothing else. Privacy and
+  security settings are the same in every size, and `test/validate.sh` fails if they ever differ.
+- Its cloud-init file is `cloud-init/user-data.yearround.yaml` (rendered by `cloud-init/render.py`). If OVH's
+  order form takes no user-data, `sbin/efmesh-provision-ssh` applies it over SSH through cloud-init's NoCloud
+  seed (dry run unless `--execute`; `docs/RUNBOOK.md` section 1).
+- **The included weekly OVH backup must be off** (no copies of raw node data). If it can't be turned off, that
+  is a blocker for the owner (`docs/PROVIDERS.md` step 2).
+- The festival-end wipe still ends each season. Afterwards the box stays up with no data, and the stack starts
+  again only once the next festival's last day is set (`docs/RUNBOOK.md` section 11, "One year-round box
+  after the wipe").
+- The Vultr alternative is still in the kit: `offseason` (4 GB), `offseason-2gb` and `festival` (8 GB)
+  profiles, and box moves between them with `sbin/efmesh-migrate` (`docs/RUNBOOK.md` section 13).
 
 ## 7. Where to start
 

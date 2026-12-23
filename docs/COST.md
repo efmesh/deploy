@@ -1,4 +1,58 @@
-# Cost estimate: one seasonal VPS, May-July 2027
+# Cost estimate
+
+## Current plan (2026-12-23): one OVHcloud US VPS-3, all year
+
+**OVHcloud US VPS-3: 6 vCores, 12 GB RAM, 100 GB NVMe, one box running year-round** (size profile
+`yearround`; docs/PROVIDERS.md). It replaces the Vultr plan below.
+
+| | Per year |
+|---|---|
+| VPS-3, $12.32/mo x 12 | **$147.84, about $148** |
+| Anti-DDoS, dedicated IPv4, IPv6, unmetered US traffic | included, $0 |
+| Included weekly backup | $0, and it must be **off** (policy: no copies of raw node data; PROVIDERS step 2) |
+| Reserved IP, DDoS add-on, box moves | none needed |
+| **Total** | **about $148**, inside PLAN section 11's $120-150 a year |
+
+Against the Vultr options below (Chicago, read 2026-12-22): year-round with two boxes (4 GB Aug-Apr + 8 GB
+May-July) **about $347**; festival box only, May-July, **about $139**; 8 GB all 12 months about $526. So OVH
+costs about the same as the festival-only Vultr box, and it runs all year on more RAM and cores.
+
+**Verify at checkout** (prices read 2026-12-23 from `https://us.ovhcloud.com/vps/`; the configurator page
+returned an error, so these weren't visible):
+- the prices are **"starting at"**: the real price for VPS-3 in the chosen US location, before tax;
+- whether that price needs a **12-month commitment**, what the no-commitment monthly price is, and what ending
+  early costs;
+- that the backup can be turned off (if not: a blocker for the owner, PROVIDERS step 2).
+Record the answers in the project log; if the real yearly figure is over $150, that is the owner's call.
+
+Capacity, from the caps (MiB, `docker compose config`, every production profile on; `config/size/yearround.env`):
+
+| Service | yearround (12 GB) | festival (8 GB, Vultr) |
+|---|---|---|
+| TimescaleDB | 4096 (shared_buffers 1 GB, effective_cache_size 3 GB, work_mem 16 MB, 40 conn.) | 2048 |
+| Sonoran web (1 worker) / ingest / jobs | 1024 / 768 / 1024 | 768 / 512 / 768 |
+| efmesh-ingest (batch 5000) | 768 | 512 |
+| broker | 768 | 512 |
+| router / site / organiser | 64 / 32 / 16 | 64 / 32 / 16 |
+| cloudflared | 256 (not measured) | no cap |
+| **Total, long-running** | **8816 of a 9830 budget** (80 % of 12 GiB) | 5232 |
+
+Sonoran's one-shot `migrate` is capped at 512 MiB and runs before web, ingest and jobs, so it is not in the
+total. 6 vCores give more headroom for reconnect storms than the festival box's 4. 100 GB of disk is plenty
+(images about 6 GB, journald capped at 400 MB, databases small with 30-day and 1-day retention). Traffic is
+unmetered. Measure with `docker stats` on the box in the first weeks and during EF.
+
+The festival-end wipe still ends each season on this box: after July 28 the stack stays down until the next
+festival's last day is set (RUNBOOK 11, "One year-round box after the wipe").
+
+---
+
+## Superseded: the Vultr analysis (2026-12-22/23), kept as the alternative
+
+Everything below was the plan before 2026-12-23. It still describes the Vultr alternative (`festival`,
+`offseason`, `offseason-2gb` profiles), and its measurements still hold.
+
+### One seasonal VPS, May-July 2027
 
 **Recommendation: Vultr Cloud Compute, Regular Performance, 4 vCPU / 8 GB / 160 GB, Chicago (ORD).**
 - **$120** for May-July.
@@ -6,7 +60,7 @@
 
 This is inside PLAN section 11's $120-150 a year.
 
-## Box size from the stack's needs
+### Box size from the stack's needs
 
 efmesh-stack was not yet committed on 12-22 and has no production measurements. The sizing below adds up the
 memory caps set in its `compose.yml` and Sonoran override, plus measured numbers from the other repos.
@@ -36,7 +90,7 @@ Measure on the real box in May: `docker stats`, plus `efmesh-ingest` stats JSON.
 so a move to another size is a rebuild: `sbin/efmesh-migrate` (RUNBOOK 13). For the year-round off-season box,
 see "Two sizes" below: these numbers are for the festival.
 
-## Two sizes: a year-round test server (off-season box + festival box)
+### Two sizes: a year-round test server (off-season box + festival box)
 
 Will wants the server up all year so people can test their nodes any time, without paying for the 8 GB
 box all year. The kit now has three size profiles (`config/size/*.env`, picked by `EFMESH_SIZE` in
@@ -82,13 +136,13 @@ few weeks, then decide. `efmesh-guard` refuses to start a size on a box with les
 | For comparison: 8 GB all 12 months | | 12 x $40 + ~$36 + $10 = about $526 | |
 
 Year-round on 4 GB costs about **$208 more** than the seasonal plan and about $180 less than keeping the 8 GB box
-all year. Both year-round columns are above PLAN section 11's $120-150 a year: that is Will's call.
+all year. Both year-round columns are above PLAN section 11's $120-150 a year: that is the owner's call.
 
 One gap: the festival-end wipe still ends the season. After the wipe (July 28) the off-season box can only
 start once the next festival's last day is set in `festival.env` (RUNBOOK 11 and 13). Until Will confirms
 it, there is no server, which saves those months.
 
-## Providers compared
+### Providers compared
 
 Prices are USD, excluding tax, **read 2026-12-22**. vultr.com returned HTTP 403 to automated reads, so Vultr plan
 prices come from Vultr's public no-login API and its docs.
@@ -130,7 +184,7 @@ Sources, all read 2026-12-22:
   - `https://docs.hetzner.com/cloud/servers/overview`;
   - `https://docs.hetzner.com/general/others/ipv4-pricing`.
 
-## Recommended budget (Vultr, ORD)
+### Recommended budget (Vultr, ORD)
 
 | Item | Months | Cost |
 |---|---|---|

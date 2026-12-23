@@ -4,8 +4,9 @@ Everything needed to put the EF Mesh server on **one rented Ubuntu 24.04 VPS** o
 server, plus how to run it, prove it, and take it down after the festival. **Nothing here has been
 deployed**: no account, purchase, DNS record, SSH session or push was made to write it.
 
-Primary path: **Vultr, Chicago (ORD)**. Hetzner and DigitalOcean are notes. Production never runs on
-Will's Mac or other home hardware.
+Primary path: **one OVHcloud US VPS-3 (6 vCores, 12 GB) running all year**, size profile `yearround` (decided
+2026-12-23). Vultr (Chicago) is the documented alternative; Hetzner and DigitalOcean are notes. Production never
+runs on Will's Mac or other home hardware.
 
 | Read | For |
 |---|---|
@@ -15,28 +16,31 @@ Will's Mac or other home hardware.
 | [docs/SECRETS.md](docs/SECRETS.md) | where every credential lives, its mode and owner; what is memory-only |
 | [docs/DNS.md](docs/DNS.md) | the records to create (listed, not created), and the auth recommendation for s.efmesh.com |
 | [docs/ORGANISER.md](docs/ORGANISER.md) | organiser pages (stage heat, crowd flow) on org.efmesh.com behind Access: plan, serving (efmesh-stack `organiser`, profile off), checks (nothing created) |
-| [docs/PROVIDERS.md](docs/PROVIDERS.md) | Vultr step by step; Hetzner and DigitalOcean notes |
-| [docs/COST.md](docs/COST.md) | box size from the stack's needs; dated, cited May-July prices for 3 providers; **"Two sizes"**: year-round off-season box vs festival box, limits and yearly cost |
-| [docs/RUNBOOK.md](docs/RUNBOOK.md) section 13 | change box size (off-season 4 GB <-> festival 8 GB): new box, `sbin/efmesh-migrate`, Reserved IP, TLS order |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | OVHcloud US VPS-3 step by step (backup off, Edge Network Firewall, IPv6); Vultr alternative; Hetzner and DigitalOcean notes |
+| [docs/COST.md](docs/COST.md) | the OVH year-round plan (about $148 a year) and its caps; below it, the superseded Vultr analysis (box size, dated prices, "Two sizes") |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) section 1 | deploy, including `sbin/efmesh-provision-ssh` when the provider takes no user-data |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) section 11 | the year-round box after the festival-end wipe |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) section 13 | Vultr alternative: change box size (off-season 4 GB <-> festival 8 GB), `sbin/efmesh-migrate`, Reserved IP, TLS order |
 | [docs/STACK-CONTRACT.md](docs/STACK-CONTRACT.md) | what this kit expects from ~/code/efmesh-stack (and what it must change) |
 
 ## Layout
 
 ```
-cloud-init/user-data*.yaml    base OS layer, one per size: user-data.yaml (festival), .offseason, .offseason-2gb
+cloud-init/user-data*.yaml    base OS layer, one per size: .yearround (primary), user-data.yaml (festival), .offseason, .offseason-2gb
                               (rendered by cloud-init/render.py from host/ + head/tail)
 bootstrap/bootstrap.sh        installs this kit on the box (idempotent; never starts the stack)
 bootstrap/vendor.sh           refresh vendor/ from ~/code/efmesh-broker (operator machine)
 host/                         sshd, nftables base table, journald, logrotate, docker, apt, sysctl
 vendor/                       efmesh-broker's nftables ruleset (pinned commit + sha256), ISRG Root X1
 config/*.example              /etc/efmesh/{festival.env,stack.env,backup.recipient,acme.email}
-config/size/*.env             size profiles (offseason, offseason-2gb, festival): sizing only, picked by EFMESH_SIZE
+config/size/*.env             size profiles (yearround; Vultr: offseason, offseason-2gb, festival): sizing only, picked by EFMESH_SIZE
 compose/compose.prod.yaml     production override on top of efmesh-stack's compose.yml
 systemd/vps/                  stack, wipe (+timer), backup (+timer), sonoran-cleanup (+timer), alert@, certbot drop-in
 systemd/bothost/              busy bot + its SSH tunnel + udev rule (on-site machine, NOT the VPS)
 sbin/                         efmesh-guard, -wipe, -backup, -logins (camp cards), -ban, -cert,
                               -secrets-init, -compose, -fw-reload, -alert, -bot-pause (bot host),
-                              -migrate (operator machine: move to a box of another size, dry run by default)
+                              -migrate (operator machine: move to a box of another size, dry run by default),
+                              -provision-ssh (operator machine: apply user-data over SSH as a NoCloud seed, dry run by default)
 test/smoke.sh                 post-deploy smoke test (mosquitto_pub/sub, openssl, curl)
 test/validate.sh              local validation (shellcheck, nft -c, cloud-init schema, compose config per size, mosquitto)
 test/sizes.py                 size-profile checks used by validate.sh (caps vs budget, sizes differ only in sizing)
