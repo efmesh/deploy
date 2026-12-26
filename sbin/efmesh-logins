@@ -7,6 +7,7 @@
     efmesh-logins camp-list                  camp names and gateway ids (never passwords or hashes)
     efmesh-logins rotate-public              new password for the PUBLIC efgw login (see RUNBOOK)
     efmesh-logins show-public                print the public efgw password to the terminal
+    efmesh-logins fit-public                 first install: make efgw's password radio-length (prints nothing)
 
 Passwords never appear in argv, environment, logs or stdout. They are made here (secrets module),
 hashed here in mosquitto's own PBKDF2-SHA512 format ($7$), and shown once on the controlling
@@ -50,13 +51,26 @@ CHANNELS = ("MediumFast", "forest-chat", "Weather")
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 PBKDF2_ITERATIONS = 10000  # mosquitto reads the count from each line; 10k keeps reconnect storms cheap
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,22}$")
+# Gateway logins end up on radios, which keep them in fixed buffers (Meshtastic protobufs pinned by
+# efmesh-firmware, meshtastic/module_config.options: *MQTTConfig.username max_size:64,
+# *MQTTConfig.password max_size:32, NUL included). One byte over and the radio rejects the WHOLE MQTT
+# config write. efmesh-stack's init.py makes 32-character passwords: fine for the server's own logins
+# (ingest, sonoran), too long for efgw, hence fit-public.
+RADIO_MAX_USERNAME = 63
+RADIO_MAX_PASSWORD = 31
+
+
+def fits_radio(user: str, password: str) -> bool:
+    return len(user.encode()) <= RADIO_MAX_USERNAME and len(password.encode()) <= RADIO_MAX_PASSWORD
 GW_RE = re.compile(r"^![0-9a-f]{8}$")
 
 
 # ---------------------------------------------------------------------------------------------
 def new_password(groups: int = 5, size: int = 4) -> str:
-    """~5*4 chars from a 31-symbol alphabet = ~99 bits."""
-    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(size)) for _ in range(groups))
+    """~5*4 chars from a 31-symbol alphabet = ~99 bits; 24 bytes, inside the radio's 31."""
+    pw = "-".join("".join(secrets.choice(ALPHABET) for _ in range(size)) for _ in range(groups))
+    assert len(pw.encode()) <= RADIO_MAX_PASSWORD, "gateway password longer than a radio can hold"
+    return pw
 
 
 def mosquitto_hash(password: str, iterations: int = PBKDF2_ITERATIONS) -> str:
@@ -295,6 +309,23 @@ def cmd_rotate_public(a) -> None:
          "Store it in 1Password (EF Mesh / efgw) now.\n", None)
 
 
+def cmd_fit_public(_a) -> None:
+    """First install (efmesh-secrets-init, right after init.py): init.py's efgw password is 32 characters,
+    one more than a radio holds, so no radio could ever have used it. Replace it with a radio-length one.
+    Does nothing when it already fits (never rotates a working public login). Prints no password."""
+    if not EFGW_PW.exists():
+        sys.exit("no efgw password yet: run efmesh-secrets-init")
+    if len(EFGW_PW.read_text().strip().encode()) <= RADIO_MAX_PASSWORD:
+        print("efgw password already fits a radio; unchanged", file=sys.stderr)
+        return
+    pw = new_password()
+    atomic_write(EFGW_PW, pw, 0o600, 0)
+    set_user(PASSWD, "efgw", pw)
+    reload_broker()
+    print(f"efgw password replaced with a radio-length one ({RADIO_MAX_PASSWORD} bytes max); "
+          "read it with: efmesh-logins show-public", file=sys.stderr)
+
+
 def cmd_show_public(_a) -> None:
     if not EFGW_PW.exists():
         sys.exit("no efgw password yet: run efmesh-secrets-init")
@@ -320,6 +351,7 @@ def main(argv=None) -> None:
     sub.add_parser("camp-list").set_defaults(f=cmd_camp_list)
     sub.add_parser("rotate-public").set_defaults(f=cmd_rotate_public)
     sub.add_parser("show-public").set_defaults(f=cmd_show_public)
+    sub.add_parser("fit-public").set_defaults(f=cmd_fit_public)
     a = ap.parse_args(argv)
     require_root()
     os.umask(0o077)

@@ -13,11 +13,11 @@ So the layout below is the stack's own (`scripts/init.py`).
 
 | Path under /etc/efmesh/secrets | What | Owner (uid) | Made by | Also in |
 |---|---|---|---|---|
-| `broker/passwd` | mosquitto hashes for port 8883: `efgw`, `ingest`, `sonoran` | 1883 (mosquitto) | stack init.py, `efmesh-logins rotate-public` | |
+| `broker/passwd` | mosquitto hashes for port 8883: `efgw`, `ingest`, `sonoran` | 1883 (mosquitto) | stack init.py, `efmesh-logins fit-public` (first install), `rotate-public` | |
 | `broker/passwd-camp` | hashes for camp logins (8884 and 443 to 8885) | 1883 | `efmesh-logins camp-add/rotate/revoke` | encrypted config backup |
 | `broker/acl` | ACL: efgw write-only to 3 topics; ingest/sonoran read; one block per camp bound to its gateway ids | 1883 | stack init.py, then `efmesh-logins` | encrypted config backup |
 | `broker/mosquitto.conf` | efmesh-broker's config, byte for byte | 1883 | stack init.py | |
-| `secrets/efgw.pw` | the **public** gateway password (it ships in the EF firmware, QR and ef27.yaml) | root | stack init.py, `efmesh-logins rotate-public` | 1Password |
+| `secrets/efgw.pw` | the **public** gateway password (it ships in the EF firmware, QR and ef27.yaml); at most 31 bytes, a radio's limit | root | stack init.py, then `efmesh-logins fit-public` (first install: init.py's is 32), `rotate-public` | 1Password |
 | `secrets/ingest.pw` | ingest's broker login | 10001 (ingest) | stack init.py | |
 | `secrets/sonoran.pw` | Sonoran's read-only broker login | root | stack init.py | (inside sonoran.env too) |
 | `secrets/status.token` | bot to ingest status endpoint token (Bearer, at least 16 chars) | 10001 | stack init.py | bot host: `/etc/efmesh/secrets/status.token` |

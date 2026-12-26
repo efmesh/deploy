@@ -83,9 +83,16 @@ Gateways publish with one shared, **write-only** login, `efgw`. It can only writ
 the QR card, so anyone with a binary can read it out. It is still never committed to git:
 
 - Committed sources hold only placeholders: `'SET_AT_BUILD_TIME'` in the firmware profile,
-  `EF-TEST-PLACEHOLDER-NOT-THE-REAL-LOGIN` in efmesh-setup, `REPLACE_WITH_EF_MQTT_PASSWORD` in the site's
+  `EF-TEST-NOT-REAL` in efmesh-setup, `REPLACE_WITH_EF_MQTT_PASSWORD` in the site's
   `ef27.yaml`. The firmware's test builds use the known test value `local-test-only`, and
   `verify-dist.py --release` fails any image that still carries it.
+- **At most 31 bytes.** A radio keeps the MQTT password in a 32-byte buffer (`*MQTTConfig.password
+  max_size:32` in the pinned protobufs, NUL included; username and address 63, root 31). One byte over and the
+  radio rejects the whole MQTT write (Routing error, "string overflow"), so it never becomes a gateway. The
+  old 38-byte setup placeholder did exactly that. `efmesh-logins` makes 24-byte passwords; efmesh-stack's
+  init.py makes a 32-byte efgw one, so `efmesh-secrets-init` replaces it on first install
+  (`efmesh-logins fit-public`); efmesh-setup's release build refuses anything over 31 bytes;
+  `test/validate.sh static` checks all of it.
 - Firmware: `efmesh/install-prefs.sh --release <file>` reads the password from a mode-600 file outside the repo
   and writes the uncommitted `userPrefs.jsonc`. It never passes through argv or a log.
 - Setup page: `node scripts/build.mjs --release <file>` (or `SETUP_MQTT_PWFILE=<file>` in the site build)

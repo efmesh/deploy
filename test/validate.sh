@@ -37,7 +37,8 @@ run() { waitload; docker run --rm --name "$NAME-$1" --network none "${@:2}"; }
 echo "== static"
 if shellcheck -x -P "$HERE/lib" -s bash "$HERE"/sbin/efmesh-{guard,wipe,backup,alert,ban,fw-reload,secrets-init,cert,bot-pause,compose,migrate,provision-ssh} \
      "$HERE"/bootstrap/*.sh "$HERE"/test/*.sh "$HERE"/lib/common.sh; then ok "shellcheck (all shell scripts)"; else bad "shellcheck"; fi
-python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" && ok "python compiles" || bad "python compile"
+python3 -m py_compile "$HERE/sbin/efmesh-logins" "$HERE/cloud-init/render.py" "$HERE/test/sizes.py" "$HERE/test/logins.py" && ok "python compiles" || bad "python compile"
+lo=$(python3 "$HERE/test/logins.py" "$SCRATCH" 2>&1) && ok "gateway logins fit a radio (password <= 31 B, username <= 63 B); fit-public shortens init.py's 32 B efgw" || bad "login lengths (test/logins.py): $lo"
 python3 "$HERE/test/sizes.py" keys "$HERE/config/size" && ok "size profiles: same keys in every size, sizing keys only" || bad "size profile keys"
 python3 "$HERE/cloud-init/render.py" --check && ok "cloud-init user-data (all 4 sizes) matches host/ (render --check)" || bad "user-data stale"
 python3 - "$HERE" <<'PY' && ok "YAML parses (user-data x4 sizes, compose override); sizes differ only in hostname + /etc/efmesh/size" || bad "YAML parse / size files"
