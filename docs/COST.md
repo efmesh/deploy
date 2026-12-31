@@ -92,7 +92,7 @@ see "Two sizes" below: these numbers are for the festival.
 
 ### Two sizes: a year-round test server (off-season box + festival box)
 
-owner wants the server up all year so people can test their nodes any time, without paying for the 8 GB
+the owner wants the server up all year so people can test their nodes any time, without paying for the 8 GB
 box all year. The kit now has three size profiles (`config/size/*.env`, picked by `EFMESH_SIZE` in
 stack.env, one cloud-init file each). Only sizing changes between them; every privacy and security setting
 (k >= 5, ACLs, TLS, 30-day retention, the festival-end wipe) is identical, and `test/validate.sh` proves it by
@@ -139,7 +139,7 @@ Year-round on 4 GB costs about **$208 more** than the seasonal plan and about $1
 all year. Both year-round columns are above PLAN section 11's $120-150 a year: that is the owner's call.
 
 One gap: the festival-end wipe still ends the season. After the wipe (July 28) the off-season box can only
-start once the next festival's last day is set in `festival.env` (RUNBOOK 11 and 13). Until owner confirms
+start once the next festival's last day is set in `festival.env` (RUNBOOK 11 and 13). Until the owner confirms
 it, there is no server, which saves those months.
 
 ### Providers compared

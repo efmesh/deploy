@@ -1,6 +1,6 @@
 # efmesh-deploy: EF Mesh 2027 production deploy kit (local only, never run)
 
-Everything needed to put the EF Mesh server on **one rented Ubuntu 24.04 VPS** once owner approves a
+Everything needed to put the EF Mesh server on **one rented Ubuntu 24.04 VPS** once the owner approves a
 server, plus how to run it, prove it, and take it down after the festival. **Nothing here has been
 deployed**: no account, purchase, DNS record, SSH session or push was made to write it.
 

@@ -1,9 +1,9 @@
 # EF Mesh 2027 runbook
 
 **Who does what:**
-- **owner decides** the server and provider purchase, the DNS changes, the auth method for `s.`, the dates, and
+- **The owner decides** the server and provider purchase, the DNS changes, the auth method for `s.`, the dates, and
   anything that contacts people.
-- **The operator** (whoever owner has asked to run the deploy, on his yes) runs the commands.
+- **The operator** (whoever the owner has asked to run the deploy, on the owner's yes) runs the commands.
 
 Run every command on the VPS as `efops` with `sudo` unless the section says "operator machine" or "bot host".
 
@@ -100,7 +100,7 @@ Verify the host key fingerprint against the provider console on first connect.
 It never starts the stack.
 
 **Step 4: fill in by hand**, using `sudoedit`, never `echo` on a command line:
-- `/etc/efmesh/festival.env`: `FESTIVAL_END=2027-06-27`, once owner confirms.
+- `/etc/efmesh/festival.env`: `FESTIVAL_END=2027-06-27`, once the owner confirms.
 - `/etc/efmesh/acme.email`: the ACME contact (an EF Mesh address, never the owner's personal one).
 - `/etc/efmesh/backup.recipient`: the age **public** recipient. The matching identity stays in 1Password.
 - `/etc/efmesh/stages/stages.geojson`: GPS-walked stage polygons.
@@ -241,7 +241,7 @@ Reply to the person only through the channel they used, and only with the owner'
 
 ## 8. Emergency wipe
 
-Use it when the box or a credential is compromised, owner orders it, or a promise is found broken.
+Use it when the box or a credential is compromised, the owner orders it, or a promise is found broken.
 ```
 sudo efmesh-wipe --now --confirm 'WIPE EF MESH DATA'
 ```

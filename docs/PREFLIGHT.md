@@ -30,10 +30,10 @@ The promises are quoted from efmesh-site `draft/ef27` `docs/docs/2027/mqtt.md` a
 | P21 | Secrets 0600, nothing secret in argv or logs | guard modes; cards on /dev/tty only | auto: guard + smoke `--on-host` "every file … is 0600"; validate.sh "password not in stderr" | PASS locally |
 | P22 | The bot answers DMs only, can be paused at once | kill file; `RestartPreventExitStatus=3 4`; IPAddressAllow=localhost | `efmesh-bot-pause` then DM the bot: no reply (bench, the owner's OK for TX) | unit written; **bench** |
 
-## P6 in detail (option c, decided by the owner 12-22)
+## P6 in detail (option c, decided by owner 12-22)
 
 Sonoran (unmodified) used to ingest the raw public topics: raw node ids, names, telemetry, neighbour info, a day
-of positions, and the encrypted text bytes. owner chose option (c) on 12-22: a sanitized stream.
+of positions, and the encrypted text bytes. the owner chose option (c) on 12-22: a sanitized stream.
 
 **What Sonoran receives** (efmesh-ingest `sanitize.py`, 54 unit tests, one class per rule):
 - only POSITION (latitude/longitude/precision, capped and re-truncated at 19 bits, ~90 x 65 m) and NodeInfo

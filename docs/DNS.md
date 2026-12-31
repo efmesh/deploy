@@ -46,7 +46,7 @@ Notes:
 Access policy: one application `s.efmesh.com`, action Allow, include `emails: <the owner's address>`, session 24 h,
 one-time PIN login. No bypass rules, no service tokens.
 
-Basic auth fallback (if owner says no to Cloudflare):
+Basic auth fallback (if the owner says no to Cloudflare):
 - add `s.efmesh.com` A/AAAA (DNS only) and its SAN to the cert (`EFMESH_CERT_NAMES`);
 - route that SNI in haproxy to an nginx `auth_basic` server that proxies to `127.0.0.1:8000`;
 - set the `COMPOSE_PROFILES` line in stack.env without `access`.
