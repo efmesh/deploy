@@ -15,7 +15,8 @@ has **not** been bought or deployed, no DNS records for it exist, and no release
 ## 1. Architecture map
 
 ```
- attendees' nodes ──LoRa──> gateways (phones via the app's MQTT proxy, Wi-Fi nodes, camp nodes)
+ attendees' nodes ──LoRa──> gateways (phones: the EF Mesh app's phone uplink or the stock app's MQTT proxy;
+                                   Wi-Fi nodes; camp nodes)
                                    │ TLS MQTT, write-only login, 3 channels only
                                    v
  ┌────────────────────────────── VPS (efmesh-deploy installs efmesh-stack) ─────────────────────────────┐
@@ -24,24 +25,30 @@ has **not** been bought or deployed, no DNS records for it exist, and no release
  │ haproxy :443 (SNI) -> camp fallback / placeholder site                                                │
  └───────────────────────────────────────────────────────────────────────────────────────────────────────┘
  efmesh.com (GitHub Pages, efmesh/site): guide + /setup (efmesh-setup) + /flash (efmesh-flasher) + /talk (efmesh-pages)
- on-site bot host: efmesh-setup bot/run.js answers "busy" DMs from ingest's loopback status endpoint
+ phones (efmesh-app-android, efmesh-app-ios): squad chat, offline map, stage busy estimate worked out on the phone
+ on-site bot host (ON HOLD for 2027): efmesh-setup bot/run.js would answer "busy" DMs from ingest's status endpoint
 ```
 
 | Repo | What it is | License |
 |---|---|---|
-| `efmesh-site` (public today as `efmesh/site`) | The efmesh.com guide (MkDocs, GitHub Pages). Branch `draft/ef27` adds `scripts/build-all.sh`, which assembles `/setup`, `/flash` and `/talk` into one `dist/` | README says MIT; no LICENSE file yet |
+| `efmesh-site` (public today as `efmesh/site`) | The efmesh.com guide (MkDocs, GitHub Pages). Branch `draft/ef27` adds `scripts/build-all.sh`, which assembles `/setup`, `/flash` and `/talk` into one `dist/` | MIT (`LICENSE`) |
+| `efmesh-app` | Shared parts of the EF Mesh phone app: product spec, EF rule vectors generated from efmesh-setup, protocol notes, the offline venue map package and `map/stages.geojson`, the on-phone stage busy rule (`spec/BUSY.md`), simulated radios (`sim/`, `sim/ef/`) | GPL-3.0-or-later |
+| `efmesh-app-android` | The Android app (Kotlin, Compose): BLE, one-tap EF setup, squads, chat, map, busy estimate, and the **phone uplink** (`core/.../mqtt/PhoneUplink.kt`): the phone publishes the radio's MQTT handover for the three public channels only, with the shared `efgw` login, on by default with an off switch | GPL-3.0-or-later |
+| `efmesh-app-ios` | The iPhone app (`EFMeshKit` Swift package + SwiftUI), same screens and rules; phone uplink in `EFMeshKit/Sources/EFMeshKit/Uplink/PhoneUplink.swift` | GPL-3.0-or-later |
 | `efmesh-firmware` | Fork of meshtastic/firmware, branch `ef27`. EF build profile, position-precision changes, MQTT TLS verification. See `efmesh/BUILD.md` | GPL-3.0 (upstream) |
 | `efmesh-flasher` | Fork of meshtastic/web-flasher, branch `ef27`. Browser flasher for the 17 EF devices, every file sha256-checked; served at `/flash/` | GPL-3.0 (upstream) |
-| `efmesh-setup` | The `/setup` "Start here" page (USB wizard, phone path, squad key and invite QR, checker, printable card) and the DM busy bot | GPL-3.0 |
+| `efmesh-setup` | The EF rules (`src/checker.js`, `profile.js`, `squad.js`: the single source of truth the apps port), the `/setup` "Start here" page (USB wizard, phone path, squad key and invite QR, checker, printable card) and the DM busy bot (on hold) | GPL-3.0 |
 | `efmesh-pages` | `site/public/talk.html` ("Why can't I talk?", public) and `site/organiser/` (stage heat, crowd flow; organisers only, behind Cloudflare Access) | GPL-3.0 |
 | `efmesh-broker` | mosquitto, haproxy and nftables config: who may write which topic, per-IP limits, the camp ports. Tests for the ACL, limits and SNI fallback | GPL-3.0 |
 | `efmesh-ingest` | Python MQTT ingest: channel allowlist, decryption, position coarsening, pseudonyms, stage busy index, organiser heat export, retention and wipe, the bot's status endpoint, the sanitized feed for Sonoran | GPL-3.0-or-later |
-| `efmesh-stack` | The whole server as one Docker Compose model: broker, 443 router, placeholder site, ingest, organiser pages and Sonoran. Local run, seed and verify | GPL-3.0 |
+| `efmesh-stack` | The whole server as one Docker Compose model: broker, 443 router, placeholder site, ingest, organiser pages and Sonoran. Local run, seed and verify, and `make chain`: simulated EF firmware nodes set up by efmesh-setup, a squad, phone uplinks and a camp gateway through broker, ingest and Sonoran, end to end (`chain/README.md`) | GPL-3.0 |
 | `efmesh-deploy` | Production kit for one Ubuntu 24.04 VPS: cloud-init, systemd units, `efmesh-guard`, wipe and backup timers, runbook, DNS and secrets plans. This file lives here | GPL-3.0 |
 | `efmesh-sim` | Synthetic festival simulation (fake stages and crowd) that runs the real ingest code. `REPORT.md` has the results behind the firmware and broker settings | GPL-3.0 |
 
 Already in the `efmesh` GitHub org and not covered here: `site`, `meshmonitor-pi-deployer`,
-`efmesh-ambassador-fw`, `.github`.
+`efmesh-ambassador-fw`. `.github` holds the organisation defaults: `CONTRIBUTING.md`, `SECURITY.md`, the code
+of conduct, issue and pull request templates, and `RUN-YOUR-OWN.md` (copying EF Mesh for another festival).
+Every repo has an `AGENTS.md` (forks: `efmesh/AGENTS.md`) with its exact build and test commands.
 
 **Sonoran** (the mesh map and dashboard at s.efmesh.com) is the Sonoran maintainers' project,
 `github.com/ArizonaMeshtasticCommunity/sonoran` (GPL-3.0). EF Mesh runs it **unmodified** from its own repo and
@@ -124,11 +131,11 @@ Names only. Ask the current owner for access; no credentials are in these repos.
 
 | Rule | Where it is enforced |
 |---|---|
-| Only three channels reach the server: MediumFast, forest-chat, Weather. No squad channels and no PKI DMs | Firmware profile: squad slot uplink off (`efmesh/userPrefs.ef27.jsonc`). Broker: `efgw` may write only those three topics (`efmesh-broker/config/acl`). Ingest: channel allowlist, everything else dropped (`efmesh_ingest/config.py`, `ingest.py`) |
+| Only three channels reach the server: MediumFast, forest-chat, Weather. No squad channels and no PKI DMs | Firmware profile: squad slot uplink off (`efmesh/userPrefs.ef27.jsonc`). Setup page: uplink on the three public channels only (`src/profile.js`). Apps' phone uplink: those three channels matched by name and key, never a squad or DM (`PhoneUplink.kt` `isEfPublic`, `PhoneUplink.swift` `efPublic`). Broker: `efgw` may write only those three topics (`efmesh-broker/config/acl`). Ingest: channel allowlist, everything else dropped (`efmesh_ingest/config.py`, `ingest.py`) |
 | Positions are stored no finer than 19 bits per axis (about 90 x 65 m at EF) | `efmesh_ingest/position.py`; firmware never puts more than 19 bits on forest-chat (`src/mesh/PositionPrecision.cpp`) |
 | No real node ids: daily pseudonyms from in-memory keys that are never written to disk | `efmesh-ingest` README "Node pseudonyms"; `efmesh-guard` refuses to start if a key file exists |
 | k ≥ 5: no count under 5 is stored or shown. The busy index applies it to the noisy count | `efmesh_ingest/heat.py`, `busy.py`; `schema.sql` CHECK (n >= 5) |
-| Busy levels and crowd views are internal only: the mesh bot (DMs) and organiser pages behind Access, never the public site | `efmesh-pages/test/public-guard.mjs`, run by the site build; ingest status endpoint is loopback plus token |
+| Busy levels and crowd views from the server are internal only: organiser pages behind Access (and the mesh bot, on hold), never the public site. The apps' stage busy estimate is worked out on each phone from what its radio hears and is never sent | `efmesh-pages/test/public-guard.mjs`, run by the site build; ingest status endpoint is loopback plus token |
 | 30-day retention, purged hourly inside ingest | `Config.retention_days = 30`, `Ingestor` purge; README "Retention, deletion and the festival-end wipe" |
 | Festival-end wipe: every table deleted at festival end + 30 days; the server then removes all data volumes | ingest `--festival-end`; `efmesh-deploy` `sbin/efmesh-wipe` and `efmesh-wipe.timer`; `efmesh-guard` refuses to collect without a valid end date or after the wipe date |
 | Deletion requests remove a node and keep it out until the wipe | `python -m efmesh_ingest.purge --node ...` |
@@ -159,5 +166,6 @@ carrying the festival on the same box. No box moves and no Reserved IP.
 ## 7. Where to start
 
 1. Read this file, then `README.md` in efmesh-stack and efmesh-deploy.
-2. Run the tests in each repo (each README has the command), then `make up seed verify` in efmesh-stack.
+2. Run the tests in each repo (each `AGENTS.md` and README has the command), then `make up seed verify` and
+   `make chain` in efmesh-stack.
 3. Deploying: `docs/RUNBOOK.md`, after `docs/PREFLIGHT.md`.
