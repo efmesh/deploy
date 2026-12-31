@@ -1,0 +1,8 @@
+# False positives for efmesh-app/scripts/export-public.sh: <path-glob> <rule> <regex>
+# GPL-3.0 licence text ("IN NO EVENT ... WILL ANY COPYRIGHT HOLDER"): legal wording, not a name.
+LICENSE names \bWILL\b
+# ssh/scp targets "user@host" on the project's own server name (efops = the operator login, efbot = the bot
+# host's tunnel login, docs/SECRETS.md): command lines, not e-mail addresses.
+test/smoke.sh email ssh efops@mqtt\.efmesh\.com
+systemd/bothost/efmesh-bot-tunnel.service email efbot@mqtt\.efmesh\.com
+docs/RUNBOOK.md email (scp|ssh) .*efops@mqtt\.efmesh\.com
