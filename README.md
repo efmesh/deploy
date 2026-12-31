@@ -13,6 +13,8 @@ runs on the owner's Mac or other home hardware.
 | [docs/HANDOVER.md](docs/HANDOVER.md) | **start here if you are new**: which repo does what, yearly firmware rebuild, outside accounts, privacy rules |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | deploy, verify, camps, rotate, ban, pause bot, deletion request, emergency wipe, teardown |
 | [docs/PREFLIGHT.md](docs/PREFLIGHT.md) | every privacy promise mapped to a check, run before go-live |
+| [docs/FESTIVAL-DAY.md](docs/FESTIVAL-DAY.md) | festival-week checklist: arrival, gateways up, daily checks, monitoring, the end-of-festival wipe |
+| [docs/FESTIVAL-CONFIG.md](docs/FESTIVAL-CONFIG.md) | spec (not built): one festival config file; every per-festival value and where it lives today |
 | [docs/SECRETS.md](docs/SECRETS.md) | where every credential lives, its mode and owner; what is memory-only |
 | [docs/DNS.md](docs/DNS.md) | the records to create (listed, not created), and the auth recommendation for s.efmesh.com |
 | [docs/ORGANISER.md](docs/ORGANISER.md) | organiser pages (stage heat, crowd flow) on org.efmesh.com behind Access: plan, serving (efmesh-stack `organiser`, profile off), checks (nothing created) |

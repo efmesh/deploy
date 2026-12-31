@@ -13,6 +13,9 @@ Dates used below (owner to confirm):
 - The box: **one OVHcloud US VPS-3 (size `yearround`) all year** (primary plan since 2026-12-23). On the Vultr
   alternative it lives about May 1 to July 31, with an optional off-season box (section 13).
 
+During the festival week, work from the checklist in [FESTIVAL-DAY.md](FESTIVAL-DAY.md): arrival, gateways
+up, daily checks, monitoring and the end-of-festival wipe, each line pointing back to a section here.
+
 ---
 
 ## 1. Deploy
